@@ -1,6 +1,6 @@
 """
 _verify_tmp.py
-Step 71 Verification: Read database data into Pandas using a SQL query.
+Step 71–76 Verification: DB reading, persistence, CSV import, platform contribution %.
 """
 import pandas as pd
 from database import get_connection, load_data_from_db
@@ -37,7 +37,7 @@ def verify_db_to_pandas():
     for platform, count in platform_totals.items():
         print(f"   - {platform}: {count:,} followers")
 
-    # 5. Your modification: Filter and count Youtube snapshots
+    # 5. Filter and count Youtube snapshots
     youtube_rows = df[df['platform'] == 'YouTube']
     print(f"\n👉 YouTube snapshots found: {len(youtube_rows)}")
 
@@ -87,8 +87,110 @@ def test_csv_import():
     else:
         print("\n❌ Error: Imported creator not found.")
 
+def test_platform_contribution(creator_name="Alice"):
+    print("\n" + "=" * 60)
+    print(f"STEP 76: PLATFORM CONTRIBUTION % for '{creator_name}'")
+    print("=" * 60)
+
+    # 1. Load all data from the database
+    df = load_data_from_db()
+
+    # 2. Filter to only this creator's rows
+    creator_df = df[df['creator'] == creator_name]
+
+    if creator_df.empty:
+        print(f"Warning: No data found for creator '{creator_name}'.")
+        return
+
+    # 3. For each platform, take the LATEST follower count
+    #    (most recent date = the real current snapshot)
+    latest_per_platform = (
+        creator_df
+        .sort_values('date')               # oldest to newest
+        .groupby('platform')['followers']  # one group per platform
+        .last()                            # grab the last (most recent) value
+        .reset_index()
+    )
+    latest_per_platform.columns = ['platform', 'followers']
+
+    # 4. Calculate total and contribution %
+    #    Formula: platform_followers / total_followers * 100
+    total_followers = latest_per_platform['followers'].sum()
+    latest_per_platform['contribution_%'] = (
+        latest_per_platform['followers'] / total_followers * 100
+    ).round(2)
+
+    # 5. Print results
+    print(f"\nTotal followers across all platforms: {total_followers:,}")
+    print(f"\n{'Platform':<15} {'Followers':>12} {'Share':>10}")
+    print("-" * 40)
+    for _, row in latest_per_platform.iterrows():
+        print(f"{row['platform']:<15} {int(row['followers']):>12,} {row['contribution_%']:>9.2f}%")
+
+    total_share = latest_per_platform['contribution_%'].sum()
+    print("-" * 40)
+    print(f"{'TOTAL':<15} {total_followers:>12,} {total_share:>9.2f}%")
+
+    # 6. Verify they add up sensibly (allow tiny floating-point rounding)
+    if abs(total_share - 100.0) < 0.1:
+        print("\n✅ SUCCESS (Step 76): Platform shares add up to 100%!")
+    else:
+        print(f"\n❌ Shares sum to {total_share:.2f}% — something is off.")
+
+def test_growth_comparison():
+    print("\n" + "=" * 60)
+    print("STEP 77: ABSOLUTE vs PERCENTAGE GROWTH")
+    print("=" * 60)
+
+    df = load_data_from_db()
+    df['date'] = pd.to_datetime(df['date'])
+
+    results = []
+
+    # For each creator + platform combo, get first and last snapshot
+    for (creator, platform), group in df.groupby(['creator', 'platform']):
+        group_sorted = group.sort_values('date')
+        start_followers = group_sorted.iloc[0]['followers']   # earliest value
+        end_followers   = group_sorted.iloc[-1]['followers']  # latest value
+
+        net_gain    = end_followers - start_followers         # absolute growth
+        growth_pct  = (net_gain / start_followers * 100) if start_followers > 0 else 0
+
+        results.append({
+            'creator':   creator,
+            'platform':  platform,
+            'start':     start_followers,
+            'end':       end_followers,
+            'net_gain':  net_gain,
+            'growth_%':  round(growth_pct, 2),
+        })
+
+    result_df = pd.DataFrame(results).sort_values('net_gain', ascending=False)
+
+    # Print side-by-side table
+    print(f"\n{'Creator':<10} {'Platform':<12} {'Start':>8} {'End':>8} {'Net Gain':>10} {'Growth %':>10}")
+    print("-" * 65)
+    for _, row in result_df.iterrows():
+        print(
+            f"{row['creator']:<10} {row['platform']:<12} "
+            f"{int(row['start']):>8,} {int(row['end']):>8,} "
+            f"{int(row['net_gain']):>+10,} {row['growth_%']:>9.2f}%"
+        )
+
+    # Highlight: find the account with SMALLEST start but STRONGEST % growth
+    small_accounts = result_df[result_df['start'] < result_df['start'].median()]
+    if not small_accounts.empty:
+        star = small_accounts.loc[small_accounts['growth_%'].idxmax()]
+        print(f"\n⭐ Spotlight — Small account with strong % growth:")
+        print(f"   {star['creator']} on {star['platform']}: "
+              f"started at {int(star['start']):,} followers, "
+              f"grew {star['growth_%']:.2f}% "
+              f"(+{int(star['net_gain']):,} raw)")
+        print("\n✅ SUCCESS (Step 77): Absolute vs % growth clearly visible side by side!")
+
 if __name__ == "__main__":
     verify_db_to_pandas()
     test_csv_import()
-
-
+    test_platform_contribution("Alice")
+    test_growth_comparison()
+    test_platform_contribution("Charlie")
