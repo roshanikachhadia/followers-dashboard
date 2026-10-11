@@ -37,12 +37,30 @@ def verify_db_to_pandas():
     for platform, count in platform_totals.items():
         print(f"   - {platform}: {count:,} followers")
 
-    # 5. Your modification: Filter and count Instagram snapshots
-    instagram_rows = df[df['platform'] == 'Instagram']
-    print(f"\n👉 Instagram snapshots found: {len(instagram_rows)}")
+    # 5. Your modification: Filter and count Youtube snapshots
+    youtube_rows = df[df['platform'] == 'YouTube']
+    print(f"\n👉 YouTube snapshots found: {len(youtube_rows)}")
+
+    # 6. Persistence check: Read table counts directly from SQLite file
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT count(*) FROM creators")
+    creator_count = c.fetchone()[0]
+    c.execute("SELECT count(*) FROM accounts")
+    account_count = c.fetchone()[0]
+    c.execute("SELECT count(*) FROM follower_snapshots")
+    snapshot_count = c.fetchone()[0]
+    conn.close()
+
+    print("\n" + "=" * 60)
+    print("DISK PERSISTENCE STATUS (followers_data.db):")
+    print(f"   - Total Creators:  {creator_count}")
+    print(f"   - Total Accounts:  {account_count}")
+    print(f"   - Total Snapshots: {snapshot_count}")
+    print("=" * 60)
 
     print("\n✅ SUCCESS: Database records successfully loaded into Pandas DataFrame!")
-    print("   Dashboard charts in app.py can now consume this data.")
+    print("   All records are permanently stored in 'followers_data.db' on disk.")
 
 if __name__ == "__main__":
     verify_db_to_pandas()
