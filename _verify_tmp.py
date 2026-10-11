@@ -62,6 +62,33 @@ def verify_db_to_pandas():
     print("\n✅ SUCCESS: Database records successfully loaded into Pandas DataFrame!")
     print("   All records are permanently stored in 'followers_data.db' on disk.")
 
+def test_csv_import():
+    print("\n" + "=" * 60)
+    print("STEP 73: TESTING CSV IMPORT")
+    print("=" * 60)
+    
+    csv_file = "data/test_import.csv"
+    print(f"1. Reading CSV file: {csv_file}")
+    df_to_import = pd.read_csv(csv_file)
+    print(f"   Found {len(df_to_import)} valid rows to import:")
+    print(df_to_import[['date', 'creator', 'platform', 'followers']].to_string(index=False))
+
+    from database import import_csv_data
+    imported_count = import_csv_data(df_to_import)
+    print(f"\n2. Imported into SQLite: {imported_count} records")
+
+    # Confirm Emma exists in creators
+    from database import get_all_creators
+    creators = get_all_creators()
+    print(f"\n3. Current creators in database: {', '.join(creators)}")
+
+    if "Emma" in creators:
+        print("\n✅ SUCCESS (Step 73): Valid CSV rows imported into database successfully!")
+    else:
+        print("\n❌ Error: Imported creator not found.")
+
 if __name__ == "__main__":
     verify_db_to_pandas()
+    test_csv_import()
+
 
