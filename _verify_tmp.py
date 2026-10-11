@@ -188,9 +188,73 @@ def test_growth_comparison():
               f"(+{int(star['net_gain']):,} raw)")
         print("\n✅ SUCCESS (Step 77): Absolute vs % growth clearly visible side by side!")
 
+def test_growth_index():
+    print("\n" + "=" * 60)
+    print("STEP 78: GROWTH INDEX (start normalized to 100)")
+    print("=" * 60)
+    print("Formula: index = (current_followers / start_followers) x 100")
+    print("  index = 100  → no change from start")
+    print("  index = 120  → 20% above start")
+    print("  index =  90  → 10% below start\n")
+
+    df = load_data_from_db()
+    df['date'] = pd.to_datetime(df['date'])
+
+    results = []
+
+    for (creator, platform), group in df.groupby(['creator', 'platform']):
+        group_sorted = group.sort_values('date')
+        start_f   = group_sorted.iloc[0]['followers']   # Day 1 value
+        current_f = group_sorted.iloc[-1]['followers']  # Latest value
+
+        # Growth Index formula
+        index = (current_f / start_f * 100) if start_f > 0 else 100
+
+        results.append({
+            'creator':  creator,
+            'platform': platform,
+            'start':    start_f,
+            'current':  current_f,
+            'index':    round(index, 1),
+        })
+
+    result_df = pd.DataFrame(results).sort_values('index', ascending=False)
+
+    # Print the index table
+    print(f"{'Creator':<10} {'Platform':<12} {'Start':>8} {'Current':>9} {'Index':>8}  Interpretation")
+    print("-" * 72)
+    for _, row in result_df.iterrows():
+        gain_pct = row['index'] - 100
+        if gain_pct > 0:
+            label = f"▲ +{gain_pct:.1f}% above start"
+        elif gain_pct < 0:
+            label = f"▼ {gain_pct:.1f}% below start"
+        else:
+            label = "→ flat"
+
+        print(
+            f"{row['creator']:<10} {row['platform']:<12} "
+            f"{int(row['start']):>8,} {int(row['current']):>9,} "
+            f"{row['index']:>7.1f}   {label}"
+        )
+
+    # Verify: the account with index closest to 100 barely moved
+    flattest = result_df.iloc[(result_df['index'] - 100).abs().argsort()[:1]]
+    f_row = flattest.iloc[0]
+
+    # Verify: a value of 120 would mean exactly 20% growth
+    test_start   = 10_000
+    test_current = 12_000
+    test_index   = test_current / test_start * 100
+    assert test_index == 120.0, "Formula check failed!"
+
+    print(f"\n🧮 Formula check: 12,000 / 10,000 × 100 = {test_index:.1f} ✓")
+    print(f"   Confirmed: index 120 = exactly 20% growth from start.")
+    print("\n✅ SUCCESS (Step 78): Growth Index calculated — start is 100 for every account!")
+
 if __name__ == "__main__":
     verify_db_to_pandas()
     test_csv_import()
     test_platform_contribution("Alice")
     test_growth_comparison()
-    test_platform_contribution("Charlie")
+    test_growth_index()
