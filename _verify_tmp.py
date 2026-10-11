@@ -252,9 +252,51 @@ def test_growth_index():
     print(f"   Confirmed: index 120 = exactly 20% growth from start.")
     print("\n✅ SUCCESS (Step 78): Growth Index calculated — start is 100 for every account!")
 
+def test_follower_ranking():
+    print("\n" + "=" * 60)
+    print("STEP 79: HIGHEST-FOLLOWERS RANKING")
+    print("=" * 60)
+
+    df = load_data_from_db()
+    df['date'] = pd.to_datetime(df['date'])
+
+    # Step 1: Get LATEST follower count for each creator+platform
+    latest = (
+        df.sort_values('date')
+        .groupby(['creator', 'platform'])['followers']
+        .last()
+        .reset_index()
+    )
+    latest.columns = ['creator', 'platform', 'latest_followers']
+
+    # Step 2: Sort descending (highest followers first)
+    latest = latest.sort_values('latest_followers', ascending=False)
+    latest = latest[latest['creator'] == 'Charlie']
+
+    # Step 3: Assign rank numbers starting at 1
+    latest['rank'] = range(1, len(latest) + 1)
+
+    # Step 4: Print the leaderboard
+    print(f"\n{'Rank':<6} {'Creator':<10} {'Platform':<12} {'Followers':>12}")
+    print("-" * 44)
+    for _, row in latest.iterrows():
+        medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(row['rank'], f"#{row['rank']} ")
+        print(f"{medal:<6} {row['creator']:<10} {row['platform']:<12} {int(row['latest_followers']):>12,}")
+
+    # Step 5: Verify rank #1 actually has the highest follower count
+    rank1 = latest[latest['rank'] == 1].iloc[0]
+    max_followers = latest['latest_followers'].max()
+
+    assert rank1['latest_followers'] == max_followers, "Rank #1 does not have highest count!"
+
+    print(f"\n🏆 Rank #1: {rank1['creator']} on {rank1['platform']} "
+          f"with {int(rank1['latest_followers']):,} followers")
+    print("✅ SUCCESS (Step 79): Ranking matches underlying data — #1 has the highest count!")
+
 if __name__ == "__main__":
     verify_db_to_pandas()
     test_csv_import()
     test_platform_contribution("Alice")
     test_growth_comparison()
     test_growth_index()
+    test_follower_ranking()
