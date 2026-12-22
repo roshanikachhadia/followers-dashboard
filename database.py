@@ -2,11 +2,11 @@ import sqlite3
 import pandas as pd
 import os
 
-DB_NAME = "followers_data.db"
+DB_NAME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "followers_data.db")
 
 def get_connection():
     """Establish and return SQLite connection."""
-    conn = sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME, timeout=15, check_same_thread=False)
     return conn
 
 def create_tables():
@@ -96,15 +96,16 @@ def add_creator(name):
     name = (name or "").strip()
     if not name:
         return False
+    conn = get_connection()
     try:
-        conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("INSERT INTO creators (name) VALUES (?)", (name,))
         conn.commit()
-        conn.close()
         return True
     except sqlite3.IntegrityError:
         return False
+    finally:
+        conn.close()
 
 def get_all_creators():
     """Retrieve all creator names sorted alphabetically."""
@@ -273,17 +274,27 @@ def import_csv_data(df):
     has_posts = 'posts' in df.columns
 
     for _, row in df.iterrows():
+        if pd.isna(row['creator']) or pd.isna(row['platform']) or pd.isna(row['username']) or pd.isna(row['date']):
+            continue
         creator_name = str(row['creator']).strip()
         platform = str(row['platform']).strip()
         username = str(row['username']).strip()
         date = str(row['date']).strip()
+        if not creator_name or not platform or not username or not date:
+            continue
         try:
-            followers = int(row['followers'])
+            followers = int(float(row['followers']))
         except (ValueError, TypeError):
             continue
 
-        following = int(row['following']) if has_following and pd.notna(row['following']) else 0
-        posts = int(row['posts']) if has_posts and pd.notna(row['posts']) else 0
+        try:
+            following = int(float(row['following'])) if has_following and pd.notna(row['following']) else 0
+        except (ValueError, TypeError):
+            following = 0
+        try:
+            posts = int(float(row['posts'])) if has_posts and pd.notna(row['posts']) else 0
+        except (ValueError, TypeError):
+            posts = 0
 
         # 1. Ensure creator
         cursor.execute("INSERT OR IGNORE INTO creators (name) VALUES (?)", (creator_name,))
