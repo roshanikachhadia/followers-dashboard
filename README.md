@@ -1,15 +1,15 @@
-# 📈 CreatorPulse — Social Media Analytics Dashboard
+# 📈 FollowerScope — Social Media Analytics Dashboard
 
 An interactive, executive-grade social media follower and audience intelligence dashboard built with **Streamlit**, **Plotly**, and **SQLite**.
 
 > [!NOTE]
-> **Sample / Synthetic Data Notice:** This repository ships with **synthetic demo data** (`data/sample_data.csv` and `generate_data.py`). It is **not connected to live social media APIs**. Whenever built-in sample/synthetic accounts are loaded in the database, the dashboard explicitly labels them with a **🧪 SAMPLE / SYNTHETIC DATA** banner and badge. To analyze your own accounts, import a CSV or enter snapshots manually in **⚙️ Data Studio & CSV**.
+> **Sample / Synthetic Data Notice:** This repository ships with **synthetic demo data** (`data/sample_data.csv` and `generate_data.py`). It is **not connected to live social media APIs**. Whenever built-in sample/synthetic accounts are loaded in the database, the dashboard explicitly labels them with a **🧪 SAMPLE / SYNTHETIC DATA** banner and badge. To analyze your own accounts, import a CSV or enter snapshots manually in **➕ Add Data**.
 
 ---
 
 ## 🌟 Key Features & Analytics
 
-### 1. 📊 Executive Scorecard, Top Performer & Rule-Based Insights
+### 1. 📊 Overview (Executive Scorecard, Top Performer & Rule-Based Insights)
 - **Total Audience Footprint**: Aggregated follower count from local SQLite snapshots across creators and platforms with period deltas.
 - **Daily Growth Velocity**: Net followers gained per day across the selected window.
 - **Explicit Top Performer Card**: Switch the exact criterion (`Absolute Follower Gain`, `Relative Growth %`, or `Total Followers`) with its plain-English definition, formula, snapshot dates, and tie detection.
@@ -19,13 +19,13 @@ An interactive, executive-grade social media follower and audience intelligence 
 - **Engagement Ratios**: Follower-to-Following leverage ratio and Followers per Post authority metric.
 - **Audience Share Donut & Cumulative Area Expansion**: Visual breakdown of platform dominance and total ecosystem growth with exact hover details.
 
-### 2. 🚀 Velocity, Volatility & Milestone Forecasting
+### 2. 📈 Growth (Velocity, Milestones & 7d / 30d Lookbacks)
 - **Day-over-Day (DoD) Net Changes**: Color-coded daily gain/loss bars showing viral spikes and audience drops.
 - **7-Day Rolling Trend**: Moving average trendline to eliminate noise and identify momentum shifts.
 - **Milestone Projection Engine**: Automatically forecasts days until the next milestone (e.g., 10K, 25K, 50K, 100K) and estimated achievement date based on run rate.
 - **Spike Detection**: Identifies top viral surge dates and single-day follower gains.
 
-### 3. ⚔️ Cross-Creator Benchmarking & Heatmap
+### 3. ⚔️ Compare Creators (Benchmarking, Heatmap & Leaderboards)
 - **Head-to-Head Comparison**: Accurately compares active followers across creators using latest snapshots.
 - **Growth Velocity Race**: Compares net follower gains across creators over custom periods.
 - **Creator × Platform Heatmap**: Interactive matrix toggling between `Growth %`, `Current Followers`, and `Net Gain (Absolute)` with Strongest/Weakest combo and coverage-gap callouts.
@@ -33,19 +33,19 @@ An interactive, executive-grade social media follower and audience intelligence 
 - **Platform Footprint Comparison**: Multi-platform presence breakdown (Instagram, YouTube, Twitter, TikTok, LinkedIn, Threads, etc.).
 - **Benchmarking Scorecard**: Tabular performance comparison with follower counts, net gains, and growth rates.
 
-### 4. 🔍 Account Deep-Dive & Diagnostics
-- Drill down into any individual creator account to inspect:
-  - All-time high / historical peak
-  - Follower-to-Following ratio & Posts count
-  - Individual growth curve
-  - Granular historical snapshot log with day-over-day changes
-
-### 5. ⚙️ Data Studio & Management
+### 4. ➕ Add Data (CSV Import, Synthetic Generator & Manual Entry)
 - **1-Click Demo Data**: Instantly seed pre-built synthetic multi-creator data from `data/sample_data.csv` (clearly labeled as sample/synthetic data).
-- **Synthetic Data Generator**: Customize creator counts, platforms, date span, viral surge chance, and random seed via `generate_data.py` or the Data Studio UI.
+- **Synthetic Data Generator**: Customize creator counts, platforms, date span, viral surge chance, and random seed via `generate_data.py` or the **Add Data** tab.
 - **CSV Bulk Import**: Upload custom CSVs with column validation (`creator, platform, username, date, followers, following, posts`).
-- **Filtered CSV Export**: Always-visible sidebar button (plus Data Studio exports) that downloads only the rows matching your active date range, creators, and platforms.
 - **Manual Data Entry**: Clean accordions to add Creators, connect Social Accounts, and log Snapshots.
+
+### 5. 🗂️ Raw Data & Single-Account Deep-Dive
+- **Searchable Filtered Table**: Browse only the rows matching your active sidebar filters with keyword search.
+- **Filtered CSV Export**: Download either the filtered snapshot rows or the computed account summary CSV (also available from the sidebar on every tab).
+- **Single Account Deep-Dive**: Inspect any account's all-time peak, F/F ratio, followers/post, trajectory chart, 7d/30d growth, and snapshot log.
+
+### 6. ℹ️ About
+- Built-in tab guide (**Where to Click**), exact metric formulas, live data-source status, and database summary.
 
 ---
 
@@ -85,7 +85,7 @@ The app will open in your browser at `http://localhost:8501`.
 ## 📁 Project Structure
 
 ```
-followers-dashboard/
+followerscope/
 ├── .streamlit/
 │   └── config.toml          # Sleek modern dashboard theme configuration
 ├── data/

@@ -411,7 +411,7 @@ def main():
 
     if not args.quiet:
         print("=" * 65)
-        print("🚀 CreatorPulse Synthetic Dataset Generator")
+        print("🚀 FollowerScope Synthetic Dataset Generator")
         print("=" * 65)
         print(f"  • Start Date:       {args.start_date}")
         print(f"  • Days Span:        {days} days")

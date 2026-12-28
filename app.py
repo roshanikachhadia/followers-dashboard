@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 from datetime import datetime, timedelta
 import os
 import html
+import traceback
 
 from database import (
     create_tables,
@@ -21,23 +22,68 @@ from database import (
     import_csv_data,
     seed_sample_data,
     generate_and_seed_data,
-    clear_all_data
+    clear_all_data,
+    UserFacingError
 )
+
+
+def friendly_error(exc, action="That action"):
+    """Describe an expected failure in plain words for the UI.
+
+    The full traceback is printed to the terminal running FollowerScope so the
+    details stay available for debugging without overwhelming the user.
+    """
+    if isinstance(exc, UserFacingError):
+        # Already plain language; database.py logged the technical details.
+        return str(exc)
+    traceback.print_exc()
+    if isinstance(exc, FileNotFoundError):
+        return f"{action} failed: a required file is missing. Check that the file exists, then try again."
+    if isinstance(exc, PermissionError):
+        return (
+            f"{action} failed: you don't have permission to read or write that file. "
+            "Check the file and folder permissions, then try again."
+        )
+    if isinstance(exc, UnicodeDecodeError):
+        return f"{action} failed: that file is not UTF-8 text. Re-save it as a UTF-8 CSV and try again."
+    if isinstance(exc, pd.errors.EmptyDataError):
+        return f"{action} failed: the file is empty. Add a header row plus at least one data row, then try again."
+    if isinstance(exc, pd.errors.ParserError):
+        return (
+            f"{action} failed: the CSV could not be parsed. Check for unclosed quotation marks or "
+            "extra/missing commas, re-export it from Excel or Google Sheets as CSV, and try again."
+        )
+    if isinstance(exc, ValueError):
+        return (
+            f"{action} failed: a value is not in the expected format — use dates as YYYY-MM-DD "
+            "(for example 2023-10-31) and counts as plain numbers (for example 48250)."
+        )
+    return (
+        f"{action} failed ({type(exc).__name__}). The full details were written to the terminal "
+        "running FollowerScope — check there, correct the input, and try again."
+    )
+
 
 # ---------------------------------------------------------
 # 1. PAGE CONFIGURATION & THEME STYLING
 # ---------------------------------------------------------
 st.set_page_config(
-    page_title="CreatorPulse • Social Analytics Dashboard",
+    page_title="FollowerScope • Social Analytics Dashboard",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="auto"
 )
 
-# Initialize database tables
-create_tables()
+try:
+    create_tables()
+except Exception as e:
+    st.error(friendly_error(e, "Preparing the local database"))
+    st.info(
+        "FollowerScope could not open `followers_data.db`. If the file is corrupted, restore it "
+        "from a backup or move it out of this folder and reload the page to start fresh."
+    )
+    st.stop()
 
-# Platform Brand Color Palette
 PLATFORM_COLORS = {
     "Instagram": "#E1306C",
     "Twitter": "#1DA1F2",
@@ -61,6 +107,8 @@ st.markdown("""
         padding: 16px 20px;
         box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
         backdrop-filter: blur(8px);
+        min-width: 0;
+        overflow: hidden;
         transition: transform 0.2s ease, border-color 0.2s ease;
     }
     div[data-testid="stMetric"]:hover {
@@ -73,16 +121,26 @@ st.markdown("""
         font-size: 0.75rem !important;
         letter-spacing: 0.08em;
         color: #94A3B8 !important;
+        white-space: normal !important;
     }
     div[data-testid="stMetric"] [data-testid="stMetricValue"] {
-        font-size: 1.85rem !important;
+        font-size: clamp(1.15rem, 2.1vw, 1.85rem) !important;
         font-weight: 700 !important;
         color: #F8FAFC !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere;
+        line-height: 1.2 !important;
+    }
+    div[data-testid="stMetric"] [data-testid="stMetricDelta"] {
+        white-space: normal !important;
+        line-height: 1.25 !important;
     }
 
-    /* Tab bar refinement */
+    /* Tab bar refinement (wraps cleanly on narrow windows so no tab is cut off) */
     .stTabs [data-baseweb="tab-list"] {
-        gap: 8px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 8px;
         background-color: rgba(15, 23, 42, 0.4);
         padding: 6px;
         border-radius: 12px;
@@ -90,16 +148,35 @@ st.markdown("""
     }
     .stTabs [data-baseweb="tab"] {
         border-radius: 8px;
-        padding: 8px 16px;
+        padding: 8px 14px;
         font-weight: 600;
         font-size: 0.9rem;
         color: #94A3B8;
         border: none !important;
+        white-space: nowrap;
     }
     .stTabs [aria-selected="true"] {
         background-color: #6366F1 !important;
         color: #FFFFFF !important;
         box-shadow: 0 2px 10px rgba(99, 102, 241, 0.4);
+    }
+
+    /* Radio button wrapping on narrow viewports */
+    div[data-testid="stRadio"] > div {
+        flex-wrap: wrap;
+        gap: 6px 14px;
+    }
+
+    /* Responsive Header & Badges */
+    .hdr-title {
+        margin: 0;
+        font-size: clamp(1.55rem, 3.2vw, 2.2rem);
+        font-weight: 800;
+        color: #F8FAFC;
+    }
+    .hdr-badges {
+        text-align: right;
+        padding-top: 10px;
     }
 
     /* Badges & Highlights */
@@ -112,6 +189,8 @@ st.markdown("""
         background: rgba(99, 102, 241, 0.15);
         color: #A5B4FC;
         border: 1px solid rgba(99, 102, 241, 0.3);
+        max-width: 100%;
+        white-space: normal;
     }
     .badge-surge {
         background: rgba(16, 185, 129, 0.15);
@@ -119,42 +198,240 @@ st.markdown("""
         border: 1px solid rgba(16, 185, 129, 0.3);
     }
     
-    /* Chart container */
-    .plot-container {
+    /* Chart container & overflow safety */
+    .plot-container, .stPlotlyChart {
         border-radius: 12px;
+        max-width: 100%;
+    }
+
+    /* Narrow / split-screen / tablet responsiveness */
+    @media (max-width: 1024px) {
+        div[data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="column"],
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            min-width: min(220px, 100%) !important;
+            flex: 1 1 220px !important;
+        }
+        div[data-testid="stMetric"] {
+            padding: 12px 14px;
+        }
+        .stTabs [data-baseweb="tab"] {
+            padding: 6px 10px;
+            font-size: 0.82rem;
+        }
+    }
+    @media (max-width: 768px) {
+        .hdr-badges {
+            text-align: left;
+            padding-top: 0;
+            margin-bottom: 10px;
+        }
+        .block-container {
+            padding-left: 1rem !important;
+            padding-right: 1rem !important;
+        }
     }
 </style>
 """, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------
-# 2. HELPER FUNCTIONS
+# 2. HELPER FUNCTIONS (Canonical Formatting & Chart Theme)
 # ---------------------------------------------------------
+DATE_FMT_UI = "%b %d, %Y"   # e.g., Oct 31, 2023 (used everywhere in UI)
+DATE_FMT_CSV = "%Y-%m-%d"   # ISO 8601 (used in CSV exports & filenames)
+
+def fmt_count(num):
+    """Exact comma-separated follower/post count (e.g., 48,250)."""
+    if pd.isna(num):
+        return "0"
+    return f"{int(round(float(num))):,d}"
+
+def fmt_delta(num):
+    """Exact signed comma-separated change (e.g., +1,250 or -40)."""
+    if pd.isna(num):
+        return "+0"
+    return f"{int(round(float(num))):+,d}"
+
+def fmt_pct(num, signed=True):
+    """Consistent 1-decimal percentage (e.g., +24.3% or 24.3%)."""
+    if pd.isna(num):
+        return "0.0%"
+    return f"{float(num):+.1f}%" if signed else f"{float(num):.1f}%"
+
+def fmt_date(val):
+    """Consistent UI date string (e.g., Oct 31, 2023)."""
+    if pd.isna(val):
+        return "N/A"
+    return pd.to_datetime(val).strftime(DATE_FMT_UI)
+
+def format_change_str(current, previous, fallback="Window start"):
+    """Format period-over-period change consistently (e.g., '+1,250 (+3.4%)')."""
+    if pd.isna(previous):
+        return fallback
+    diff = float(current) - float(previous)
+    if float(previous) > 0:
+        return f"{fmt_delta(diff)} ({fmt_pct(diff / float(previous) * 100.0)})"
+    return fmt_delta(diff)
+
+def format_rank_badge(rank):
+    """Map numeric rank (1-indexed) to a medal emoji or '#n' label."""
+    return {1: "🥇", 2: "🥈", 3: "🥉"}.get(int(rank), f"#{int(rank)}")
+
+def summarize_period_growth(acc_summary_df, suffix, target_days, wide_threshold):
+    """Aggregate portfolio-level rolling lookback metrics for '7d' or '30d'."""
+    g_col = f"growth_{suffix}"
+    ref_col = f"ref_followers_{suffix}"
+    gap_col = f"days_gap_{suffix}"
+    exact_col = f"exact_{suffix}_match"
+    matched = acc_summary_df.dropna(subset=[g_col])
+    missing_count = len(acc_summary_df) - len(matched)
+    if matched.empty:
+        return {
+            "has_data": False,
+            "total_growth": 0,
+            "total_ref": 0,
+            "total_pct": 0.0,
+            "exact_count": 0,
+            "approx_count": 0,
+            "far_count": 0,
+            "min_gap": 0,
+            "max_gap": 0,
+            "missing_count": missing_count,
+        }
+    total_growth = int(matched[g_col].sum())
+    total_ref = int(matched[ref_col].sum())
+    return {
+        "has_data": True,
+        "total_growth": total_growth,
+        "total_ref": total_ref,
+        "total_pct": (total_growth / total_ref * 100.0) if total_ref > 0 else 0.0,
+        "exact_count": int((matched[exact_col] == True).sum()),
+        "approx_count": int((matched[exact_col] == False).sum()),
+        "far_count": int(((matched[gap_col] - target_days).abs() > wide_threshold).sum()),
+        "min_gap": int(matched[gap_col].min()),
+        "max_gap": int(matched[gap_col].max()),
+        "missing_count": missing_count,
+    }
+
+def render_lookback_strip(summary, period_label, target_days, wide_threshold, gap_title, missing_delta, range_note=""):
+    """Render a reusable 3-column KPI strip for 7-day or 30-day rolling growth."""
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        if summary["has_data"]:
+            sym = "▲" if summary["total_growth"] >= 0 else "▼"
+            st.metric(
+                label=f"{period_label} Follower Growth (~{target_days}d ago)",
+                value=fmt_delta(summary["total_growth"]),
+                delta=f"{sym} {fmt_pct(summary['total_pct'])} vs closest snapshot{range_note}",
+            )
+        else:
+            st.metric(
+                label=f"{period_label} Follower Growth (~{target_days}d ago)",
+                value="N/A",
+                delta="Need ≥2 dates per account",
+            )
+    with c2:
+        if summary["has_data"]:
+            gap_label = (
+                f"{summary['min_gap']}d"
+                if summary["min_gap"] == summary["max_gap"]
+                else f"{summary['min_gap']}d–{summary['max_gap']}d"
+            )
+            gap_note = (
+                f"⚠️ Some gaps > {wide_threshold}d from target"
+                if summary["far_count"] > 0
+                else f"Within ±{wide_threshold}d of exact {target_days}-day target"
+            )
+            st.metric(label=gap_title, value=gap_label, delta=gap_note)
+        else:
+            st.metric(label=gap_title, value="N/A", delta="No prior snapshot")
+    with c3:
+        st.metric(
+            label=f"{period_label} Date Matching",
+            value=f"{summary['exact_count']} exact · {summary['approx_count']} closest",
+            delta=missing_delta if summary["missing_count"] > 0 else "All monitored accounts matched",
+        )
+
+def build_lookback_table(acc_summary_df, suffix, target_days, wide_threshold, include_missing=False):
+    """Build a sorted per-account rolling lookback breakdown DataFrame ('7d' or '30d')."""
+    g_col = f"growth_{suffix}"
+    pct_col = f"growth_{suffix}_pct"
+    ref_date_col = f"ref_date_{suffix}"
+    ref_f_col = f"ref_followers_{suffix}"
+    gap_col = f"days_gap_{suffix}"
+    rows = []
+    for _, row in acc_summary_df.iterrows():
+        if pd.notna(row[g_col]):
+            gap = int(row[gap_col])
+            if gap == target_days:
+                match_label = f"✅ Exact ({target_days}d)"
+            elif abs(gap - target_days) <= wide_threshold:
+                match_label = f"≈ Closest ({gap}d)"
+            else:
+                match_label = f"⚠️ Wide gap ({gap}d)"
+            rows.append({
+                "Creator": row["creator"],
+                "Platform": row["platform"],
+                "Latest Date": row["latest_date"],
+                "Latest": fmt_count(row["latest_followers"]),
+                f"Ref Date (~{target_days}d ago)": row[ref_date_col],
+                "Ref Followers": fmt_count(row[ref_f_col]),
+                "Match": match_label,
+                f"{target_days}d Gain": fmt_delta(row[g_col]),
+                f"{target_days}d %": fmt_pct(row[pct_col]),
+                "_sort": float(row[g_col]),
+            })
+        elif include_missing:
+            rows.append({
+                "Creator": row["creator"],
+                "Platform": row["platform"],
+                "Latest Date": row["latest_date"],
+                "Latest": fmt_count(row["latest_followers"]),
+                f"Ref Date (~{target_days}d ago)": "—",
+                "Ref Followers": "—",
+                "Match": "N/A (<2 dates)",
+                f"{target_days}d Gain": "N/A",
+                f"{target_days}d %": "N/A",
+                "_sort": float("-inf"),
+            })
+    return pd.DataFrame(rows).sort_values("_sort", ascending=False).drop(columns=["_sort"])
+
 def format_number(num):
-    """Format large numbers with friendly suffixes (K, M)."""
+    """Compact suffix formatter for tight spaces (e.g., 48.2K, 1.2M, 3.4B, 1.0T)."""
     if pd.isna(num):
         return "0"
     num = float(num)
+    if not np.isfinite(num):
+        return "0"
     sign = "-" if num < 0 else ""
     num = abs(num)
-    if num >= 1_000_000:
-        return f"{sign}{num / 1_000_000:.2f}M"
+    if num >= 1_000_000_000_000:
+        return f"{sign}{num / 1_000_000_000_000:.1f}T"
+    elif num >= 1_000_000_000:
+        return f"{sign}{num / 1_000_000_000:.1f}B"
+    elif num >= 1_000_000:
+        return f"{sign}{num / 1_000_000:.1f}M"
     elif num >= 1_000:
         return f"{sign}{num / 1_000:.1f}K"
-    return f"{sign}{int(num)}"
+    return f"{sign}{int(round(num))}"
 
 def get_platform_color(platform):
     """Return platform brand color or default."""
     return PLATFORM_COLORS.get(platform, "#818CF8")
 
 def apply_chart_theme(fig):
-    """Apply consistent sleek dark aesthetic to Plotly figures."""
+    """Apply consistent sleek dark aesthetic to Plotly figures (narrow-window friendly)."""
     fig.update_layout(
         template="plotly_dark",
         paper_bgcolor="rgba(15, 23, 42, 0.4)",
         plot_bgcolor="rgba(15, 23, 42, 0.4)",
-        margin=dict(l=20, r=20, t=45, b=20),
+        margin=dict(l=16, r=16, t=55, b=60),
         font=dict(family="Inter, system-ui, sans-serif", color="#CBD5E1", size=12),
+        title=dict(x=0.01, xanchor="left", font=dict(size=14)),
+        autosize=True,
         hoverlabel=dict(
             bgcolor="#1E293B",
             font_size=12,
@@ -162,16 +439,31 @@ def apply_chart_theme(fig):
         ),
         legend=dict(
             orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="right",
-            x=1,
+            yanchor="top",
+            y=-0.22,
+            xanchor="center",
+            x=0.5,
             bgcolor="rgba(0,0,0,0)"
         )
     )
-    fig.update_xaxes(showgrid=True, gridcolor="rgba(255, 255, 255, 0.06)", zeroline=False)
-    fig.update_yaxes(showgrid=True, gridcolor="rgba(255, 255, 255, 0.06)", zeroline=False)
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(255, 255, 255, 0.06)", zeroline=False, automargin=True)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(255, 255, 255, 0.06)", zeroline=False, automargin=True)
     return fig
+
+def flash(message, kind="success"):
+    """Queue a one-shot message that survives an immediate st.rerun().
+
+    Streamlit clears the page on every rerun, so a plain st.success() written
+    right before st.rerun() would never be seen. Flashing it into session_state
+    lets the next run display it, confirming that the background work finished.
+    """
+    st.session_state["flash_message"] = (kind, message)
+
+def show_flash():
+    """Render (and consume) any queued flash message at the top of the main area."""
+    kind, message = st.session_state.pop("flash_message", (None, None))
+    if kind in ("success", "info", "warning", "error"):
+        getattr(st, kind)(message)
 
 def compute_period_growth(group_df, target_days, min_gap_days=None, max_gap_days=None):
     """Compare the latest snapshot with the closest available snapshot ~target_days earlier.
@@ -210,7 +502,7 @@ def compute_period_growth(group_df, target_days, min_gap_days=None, max_gap_days
     growth_pct = (growth / ref_f * 100.0) if ref_f > 0 else 0.0
 
     return {
-        'ref_date': ref_dt.strftime('%Y-%m-%d'),
+        'ref_date': fmt_date(ref_dt),
         'ref_followers': ref_f,
         'growth': growth,
         'growth_pct': growth_pct,
@@ -458,29 +750,50 @@ def generate_rule_based_insights(
 # ---------------------------------------------------------
 # 3. LOAD DATA & INITIAL VALIDATION
 # ---------------------------------------------------------
-raw_df = load_data_from_db()
+try:
+    with st.spinner("Loading follower snapshots from local database..."):
+        raw_df = load_data_from_db()
+except Exception as e:
+    st.error(friendly_error(e, "Loading follower snapshots"))
+    st.info(
+        "FollowerScope could not read `followers_data.db`. Restore it from a backup, or move the "
+        "file out of this folder and reload the page to start with a fresh database."
+    )
+    st.stop()
 
 # Auto-seed trigger if database is completely empty
 if len(raw_df) == 0:
     st.markdown("""
         <div style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.15), rgba(15, 23, 42, 0.8));
                     border: 1px solid rgba(99, 102, 241, 0.3); border-radius: 16px; padding: 36px; text-align: center; margin: 40px 0;">
-            <h2 style="color: #F8FAFC; margin-bottom: 8px;">🚀 Welcome to CreatorPulse Social Dashboard</h2>
+            <h2 style="color: #F8FAFC; margin-bottom: 8px;">🚀 Welcome to FollowerScope</h2>
             <p style="color: #94A3B8; font-size: 1.05rem; max-width: 620px; margin: 0 auto 24px auto;">
                 Your analytics database is currently fresh and empty. You can instantly load rich multi-creator demonstration data (6 creators, 6 platforms, 90+ days) or generate customized datasets.
             </p>
         </div>
     """, unsafe_allow_html=True)
-    
+
+    # Show any queued confirmation (e.g. the DB was just cleared) before stopping
+    show_flash()
+
     col_c1, col_c2, col_c3 = st.columns([1, 2, 1])
     with col_c2:
         if st.button("✨ Load Expanded Demo Dataset (6 Creators • 6 Platforms • 90+ Days)", use_container_width=True, type="primary"):
-            imported = seed_sample_data(clear_first=True)
-            if imported > 0:
-                st.success(f"Successfully loaded {imported:,} historical snapshot records across Alice, Bob, Charlie, Diana, Evan, and Fiona!")
-                st.rerun()
+            try:
+                with st.spinner("Seeding demo dataset into local SQLite database..."):
+                    imported = seed_sample_data(clear_first=True)
+            except Exception as e:
+                st.error(friendly_error(e, "Loading the demo dataset"))
+                st.info("Fix the reported problem and press the button again, or upload your own CSV in the ➕ Add Data tab.")
             else:
-                st.error("Sample dataset file not found in data/sample_data.csv. Please upload a CSV via Data Studio.")
+                if imported > 0:
+                    flash(f"✨ Loaded {imported:,} historical snapshot records across Alice, Bob, Charlie, Diana, Evan, and Fiona!")
+                    st.rerun()
+                else:
+                    st.error(
+                        "The demo dataset could not be loaded: `data/sample_data.csv` is missing or has no data rows. "
+                        "Upload a CSV in the ➕ Add Data tab instead."
+                    )
     st.stop()
 
 # Ensure datetime parsing & sorting
@@ -489,7 +802,11 @@ raw_df = raw_df.dropna(subset=['date'])
 raw_df = raw_df.sort_values(by=['creator', 'platform', 'date']).reset_index(drop=True)
 
 if raw_df.empty:
-    st.error("⚠️ No valid date records found in the database. Please reset or re-seed data in Data Studio.")
+    st.error(
+        "⚠️ **No records with usable dates were found in the database.** Snapshot dates must be real calendar "
+        "dates written as YYYY-MM-DD (for example `2023-10-31`). Upload a corrected CSV or re-seed the demo "
+        "data from the **➕ Add Data** tab."
+    )
     st.stop()
 
 # Detect whether the loaded database contains built-in sample/synthetic data
@@ -505,7 +822,7 @@ if _db_pairs and len(_sample_matching) == len(_db_pairs):
     data_source_banner = (
         "🧪 **Demo / Synthetic Data** — You are viewing pre-built sample creator data "
         "(from `data/sample_data.csv` / `generate_data.py`) stored in local SQLite. "
-        "**This is not live social media API data.** Import your own CSV or add accounts in **⚙️ Data Studio & CSV**."
+        "**This is not live social media API data.** Import your own CSV or add accounts in **➕ Add Data**."
     )
 elif _sample_matching:
     data_source_mode = "mixed"
@@ -529,9 +846,18 @@ if len(raw_df) <= 300 and data_source_mode == "sample":
         st.info(f"💡 **Rich Demo Dataset Available**: Currently showing legacy demo data ({len(raw_df)} records). An expanded dataset with 6 creators (Alice, Bob, Charlie, Diana, Evan, Fiona), 6 platforms, viral surges, and 90+ days of snapshots is ready.")
     with up_c2:
         if st.button("⚡ Upgrade to Rich Demo Dataset", type="primary", use_container_width=True):
-            imported = seed_sample_data(clear_first=True)
-            st.success(f"Successfully loaded {imported:,} rich records!")
-            st.rerun()
+            try:
+                with st.spinner("Upgrading to expanded demo dataset..."):
+                    imported = seed_sample_data(clear_first=True)
+            except Exception as e:
+                st.error(friendly_error(e, "Upgrading the demo dataset"))
+                st.info("Fix the reported problem and press the button again.")
+            else:
+                if imported > 0:
+                    flash(f"⚡ Loaded {imported:,} rich demo records — dashboard refreshed.")
+                else:
+                    flash("⚠️ Upgrade failed: data/sample_data.csv is missing or has no data rows.", kind="warning")
+                st.rerun()
 
 
 # ---------------------------------------------------------
@@ -542,8 +868,8 @@ with st.sidebar:
         <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px;">
             <div style="background: #6366F1; width: 36px; height: 36px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 20px;">📈</div>
             <div>
-                <h3 style="margin: 0; padding: 0; font-size: 1.15rem; font-weight: 700; color: #F8FAFC;">CreatorPulse</h3>
-                <span style="font-size: 0.72rem; color: #94A3B8;">AUDIENCE INTELLIGENCE</span>
+                <h3 style="margin: 0; padding: 0; font-size: 1.15rem; font-weight: 700; color: #F8FAFC;">FollowerScope</h3>
+                <span style="font-size: 0.72rem; color: #94A3B8;">SOCIAL ANALYTICS</span>
             </div>
         </div>
     """, unsafe_allow_html=True)
@@ -626,7 +952,10 @@ with st.sidebar:
         selected_platforms = st.multiselect("Choose Platforms", options=all_platforms, default=all_platforms[:2] if len(all_platforms) >= 2 else all_platforms)
 
     st.divider()
-    st.caption("💡 Tip: Navigate between tabs above to view Executive KPIs, Velocity Trends, Creator Comparisons, or the Data Studio.")
+    st.caption(
+        "🧭 **Quick Navigation:** Use the tabs at the top — "
+        "**Overview** · **Growth** · **Compare Creators** · **Add Data** · **Raw Data** · **About**."
+    )
 
 
 # ---------------------------------------------------------
@@ -640,8 +969,53 @@ filtered_df = raw_df[
 ].copy()
 
 if filtered_df.empty:
-    st.warning("⚠️ No records match the selected date range and filters. Please broaden your selection in the sidebar.")
+    # Show any queued confirmation (e.g. "database cleared") before stopping
+    show_flash()
+    st.info("📭 **No snapshots match the current filters** — so there is nothing to chart yet.")
+    st.markdown(
+        "**What is selected right now**\n"
+        f"- **Date window:** {start_date.strftime('%b %d, %Y')} → {end_date.strftime('%b %d, %Y')} "
+        f"(the database holds snapshots from {min_available_date.strftime('%b %d, %Y')} "
+        f"to {max_available_date.strftime('%b %d, %Y')})\n"
+        f"- **Creators:** {', '.join(selected_creators) if selected_creators else 'none selected'}\n"
+        f"- **Platforms:** {', '.join(selected_platforms) if selected_platforms else 'none selected'}"
+    )
+    st.markdown(
+        "**What to do next**\n"
+        "1. In the sidebar, set **Quick Presets** → *All Time* (or widen the Date Window) — your "
+        "creators may simply have no snapshots inside the current range.\n"
+        "2. Tick **Select All Creators** and **Select All Platforms** so nothing is filtered out.\n"
+        "3. If a creator has never had a snapshot recorded, open the **➕ Add Data** tab and record "
+        "one (or upload a CSV) — creators only appear in charts once they have data."
+    )
     st.stop()
+
+# Creators/platforms selected but with no rows inside this window would silently
+# vanish from every chart — call that out so the omission is never confusing.
+_creators_in_view = set(filtered_df['creator'])
+_platforms_in_view = set(filtered_df['platform'])
+_no_data_creators = [c for c in selected_creators if c not in _creators_in_view]
+_no_data_platforms = [p for p in selected_platforms if p not in _platforms_in_view]
+if _no_data_creators or _no_data_platforms:
+    _absent_bits = []
+    if _no_data_creators:
+        _absent_bits.append(f"creator(s) **{', '.join(_no_data_creators)}**")
+    if _no_data_platforms:
+        _absent_bits.append(f"platform(s) **{', '.join(_no_data_platforms)}**")
+    st.warning(
+        f"⚠️ No snapshots found for the selected {' and '.join(_absent_bits)} between "
+        f"{start_date.strftime('%b %d, %Y')} and {end_date.strftime('%b %d, %Y')} — they are left out "
+        "of every chart below. **Next steps:** widen the date range (sidebar → Quick Presets → *All Time*), "
+        "or record/upload their data from the **➕ Add Data** tab."
+    )
+
+# Also surface creators registered in SQLite that have 0 snapshots anywhere in the DB
+_snapshotless_creators = [c for c in get_all_creators() if c not in set(raw_df['creator'])]
+if _snapshotless_creators:
+    st.info(
+        f"🆕 **Creator(s) without snapshots yet:** {', '.join(_snapshotless_creators)}. "
+        "They will appear in the sidebar and charts once you log at least one snapshot or import a CSV in **➕ Add Data**."
+    )
 
 # Prepare clean filtered CSV matching active filters (used in Sidebar & Data Studio)
 export_cols = ['date', 'creator', 'platform', 'username', 'followers', 'following', 'posts']
@@ -660,14 +1034,14 @@ _p_tag = (
     if len(selected_platforms) == 1
     else f"{len(selected_platforms)}platforms"
 )
-export_filename = f"followers_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv"
+export_filename = f"followerscope_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv"
 
 with st.sidebar:
     st.divider()
     st.markdown("#### 💾 Export Current View")
     st.caption(
         f"{len(export_df):,} rows · {len(selected_creators)} creator(s) · "
-        f"{len(selected_platforms)} platform(s) · {start_date} → {end_date}"
+        f"{len(selected_platforms)} platform(s) · {fmt_date(start_date)} → {fmt_date(end_date)}"
     )
     st.download_button(
         label="📥 Download Filtered CSV",
@@ -680,105 +1054,74 @@ with st.sidebar:
 
 # --- Granular Account-Level Metrics ---
 # To avoid flawed summing across dates, we identify each account's earliest & latest values in the window
-account_groups = filtered_df.groupby(['creator', 'platform', 'username'])
+with st.spinner("Calculating growth metrics, rolling lookbacks, and insights..."):
+    account_groups = filtered_df.groupby(['creator', 'platform', 'username'])
 
-account_summaries = []
-for (creator_name, platform_name, user_handle), group in account_groups:
-    group_sorted = group.sort_values('date')
-    earliest_row = group_sorted.iloc[0]
-    latest_row = group_sorted.iloc[-1]
+    account_summaries = []
+    for (creator_name, platform_name, user_handle), group in account_groups:
+        group_sorted = group.sort_values('date')
+        earliest_row = group_sorted.iloc[0]
+        latest_row = group_sorted.iloc[-1]
     
-    earliest_f = earliest_row['followers']
-    latest_f = latest_row['followers']
-    net_growth = latest_f - earliest_f
-    growth_pct = ((latest_f - earliest_f) / earliest_f * 100) if earliest_f > 0 else 0.0
+        earliest_f = earliest_row['followers']
+        latest_f = latest_row['followers']
+        net_growth = latest_f - earliest_f
+        growth_pct = ((latest_f - earliest_f) / earliest_f * 100) if earliest_f > 0 else 0.0
     
-    # Day count in window for velocity
-    days_in_period = max(1, (latest_row['date'] - earliest_row['date']).days)
-    daily_velocity = net_growth / days_in_period
+        # Day count in window for velocity
+        days_in_period = max(1, (latest_row['date'] - earliest_row['date']).days)
+        daily_velocity = net_growth / days_in_period
 
-    # 7-day and 30-day growth vs closest available prior snapshots
-    g7 = compute_7d_growth(group_sorted)
-    g30 = compute_30d_growth(group_sorted)
+        # 7-day and 30-day growth vs closest available prior snapshots
+        g7 = compute_7d_growth(group_sorted)
+        g30 = compute_30d_growth(group_sorted)
     
-    account_summaries.append({
-        'creator': creator_name,
-        'platform': platform_name,
-        'username': user_handle,
-        'earliest_date': earliest_row['date'].strftime('%Y-%m-%d'),
-        'latest_date': latest_row['date'].strftime('%Y-%m-%d'),
-        'start_followers': earliest_f,
-        'latest_followers': latest_f,
-        'net_growth': net_growth,
-        'growth_pct': growth_pct,
-        'daily_velocity': daily_velocity,
-        'ref_date_7d': g7['ref_date'] if g7 else None,
-        'ref_followers_7d': g7['ref_followers'] if g7 else None,
-        'growth_7d': g7['growth_7d'] if g7 else None,
-        'growth_7d_pct': g7['growth_7d_pct'] if g7 else None,
-        'days_gap_7d': g7['days_gap'] if g7 else None,
-        'exact_7d_match': g7['exact_match'] if g7 else None,
-        'ref_date_30d': g30['ref_date'] if g30 else None,
-        'ref_followers_30d': g30['ref_followers'] if g30 else None,
-        'growth_30d': g30['growth'] if g30 else None,
-        'growth_30d_pct': g30['growth_pct'] if g30 else None,
-        'days_gap_30d': g30['days_gap'] if g30 else None,
-        'exact_30d_match': g30['exact_match'] if g30 else None,
-        'latest_following': latest_row['following'],
-        'latest_posts': latest_row['posts'],
-        'ff_ratio': (latest_f / latest_row['following']) if latest_row['following'] > 0 else None,
-        'followers_per_post': (latest_f / latest_row['posts']) if latest_row['posts'] > 0 else None,
-        'peak_followers': group['followers'].max(),
-        'lowest_followers': group['followers'].min()
-    })
+        account_summaries.append({
+            'creator': creator_name,
+            'platform': platform_name,
+            'username': user_handle,
+            'earliest_date': fmt_date(earliest_row['date']),
+            'latest_date': fmt_date(latest_row['date']),
+            'start_followers': earliest_f,
+            'latest_followers': latest_f,
+            'net_growth': net_growth,
+            'growth_pct': growth_pct,
+            'daily_velocity': daily_velocity,
+            'ref_date_7d': g7['ref_date'] if g7 else None,
+            'ref_followers_7d': g7['ref_followers'] if g7 else None,
+            'growth_7d': g7['growth_7d'] if g7 else None,
+            'growth_7d_pct': g7['growth_7d_pct'] if g7 else None,
+            'days_gap_7d': g7['days_gap'] if g7 else None,
+            'exact_7d_match': g7['exact_match'] if g7 else None,
+            'ref_date_30d': g30['ref_date'] if g30 else None,
+            'ref_followers_30d': g30['ref_followers'] if g30 else None,
+            'growth_30d': g30['growth'] if g30 else None,
+            'growth_30d_pct': g30['growth_pct'] if g30 else None,
+            'days_gap_30d': g30['days_gap'] if g30 else None,
+            'exact_30d_match': g30['exact_match'] if g30 else None,
+            'latest_following': latest_row['following'],
+            'latest_posts': latest_row['posts'],
+            'ff_ratio': (latest_f / latest_row['following']) if latest_row['following'] > 0 else None,
+            'followers_per_post': (latest_f / latest_row['posts']) if latest_row['posts'] > 0 else None,
+            'peak_followers': group['followers'].max(),
+            'lowest_followers': group['followers'].min()
+        })
 
-acc_summary_df = pd.DataFrame(account_summaries)
+    acc_summary_df = pd.DataFrame(account_summaries)
 
-# Portfolio-level 7-day growth summary (only across accounts with a prior snapshot)
-accounts_with_7d = acc_summary_df.dropna(subset=['growth_7d'])
-has_7d_data = not accounts_with_7d.empty
-if has_7d_data:
-    total_growth_7d = int(accounts_with_7d['growth_7d'].sum())
-    total_ref_7d = int(accounts_with_7d['ref_followers_7d'].sum())
-    total_growth_7d_pct = (total_growth_7d / total_ref_7d * 100.0) if total_ref_7d > 0 else 0.0
-    exact_7d_count = int((accounts_with_7d['exact_7d_match'] == True).sum())
-    approx_7d_count = int((accounts_with_7d['exact_7d_match'] == False).sum())
-    far_7d_count = int(((accounts_with_7d['days_gap_7d'] - 7).abs() > 3).sum())
-    min_gap_7d = int(accounts_with_7d['days_gap_7d'].min())
-    max_gap_7d = int(accounts_with_7d['days_gap_7d'].max())
-else:
-    total_growth_7d = 0
-    total_ref_7d = 0
-    total_growth_7d_pct = 0.0
-    exact_7d_count = 0
-    approx_7d_count = 0
-    far_7d_count = 0
-    min_gap_7d = 0
-    max_gap_7d = 0
-missing_7d_count = len(acc_summary_df) - len(accounts_with_7d)
+# Portfolio-level 7-day and 30-day rolling summaries via shared helper
+summary_7d = summarize_period_growth(acc_summary_df, "7d", target_days=7, wide_threshold=3)
+has_7d_data = summary_7d["has_data"]
+exact_7d_count = summary_7d["exact_count"]
+approx_7d_count = summary_7d["approx_count"]
+missing_7d_count = summary_7d["missing_count"]
 
-# Portfolio-level 30-day growth summary (shown ONLY when enough history exists: 20–45d prior snapshot)
-accounts_with_30d = acc_summary_df.dropna(subset=['growth_30d'])
-has_30d_data = not accounts_with_30d.empty
-if has_30d_data:
-    total_growth_30d = int(accounts_with_30d['growth_30d'].sum())
-    total_ref_30d = int(accounts_with_30d['ref_followers_30d'].sum())
-    total_growth_30d_pct = (total_growth_30d / total_ref_30d * 100.0) if total_ref_30d > 0 else 0.0
-    exact_30d_count = int((accounts_with_30d['exact_30d_match'] == True).sum())
-    approx_30d_count = int((accounts_with_30d['exact_30d_match'] == False).sum())
-    far_30d_count = int(((accounts_with_30d['days_gap_30d'] - 30).abs() > 7).sum())
-    min_gap_30d = int(accounts_with_30d['days_gap_30d'].min())
-    max_gap_30d = int(accounts_with_30d['days_gap_30d'].max())
-else:
-    total_growth_30d = 0
-    total_ref_30d = 0
-    total_growth_30d_pct = 0.0
-    exact_30d_count = 0
-    approx_30d_count = 0
-    far_30d_count = 0
-    min_gap_30d = 0
-    max_gap_30d = 0
-missing_30d_count = len(acc_summary_df) - len(accounts_with_30d)
+# 30-day growth is shown ONLY when enough history exists (20–45d prior snapshot)
+summary_30d = summarize_period_growth(acc_summary_df, "30d", target_days=30, wide_threshold=7)
+has_30d_data = summary_30d["has_data"]
+exact_30d_count = summary_30d["exact_count"]
+approx_30d_count = summary_30d["approx_count"]
+missing_30d_count = summary_30d["missing_count"]
 
 # --- Executive Top-Level Totals ---
 total_current_followers = acc_summary_df['latest_followers'].sum()
@@ -824,16 +1167,19 @@ if data_source_mode in ("sample", "mixed"):
 else:
     st.caption(data_source_banner)
 
+# Surface any queued confirmation from a previous action (see flash()/show_flash())
+show_flash()
+
 header_col1, header_col2 = st.columns([3, 1])
 with header_col1:
     creator_display_str = ", ".join(selected_creators) if len(selected_creators) <= 3 else f"{len(selected_creators)} Selected Creators"
     st.markdown(f"""
         <div style="margin-bottom: 20px;">
-            <h1 style="margin: 0; font-size: 2.2rem; font-weight: 800; color: #F8FAFC;">
-                Performance Intelligence Hub
+            <h1 class="hdr-title">
+                FollowerScope
             </h1>
             <p style="margin: 4px 0 0 0; color: #94A3B8; font-size: 0.98rem;">
-                Audience footprint and growth trajectory for <span style="color: #A5B4FC; font-weight: 600;">{creator_display_str}</span> 
+                Social audience analytics & growth tracking for <span style="color: #A5B4FC; font-weight: 600;">{creator_display_str}</span> 
                 across <span style="color: #A5B4FC; font-weight: 600;">{len(selected_platforms)} social channels</span>.
             </p>
         </div>
@@ -846,28 +1192,28 @@ with header_col2:
         else ""
     )
     st.markdown(
-        f'<div style="text-align: right; padding-top: 10px;">'
+        f'<div class="hdr-badges">'
         f'<span class="badge-pill" style="{_hdr_badge_style}">{html.escape(data_source_badge)}</span><br/>'
-        f'<span class="badge-pill" style="margin-top:6px;">📅 {start_date.strftime("%b %d")} - {end_date.strftime("%b %d, %Y")}</span>'
+        f'<span class="badge-pill" style="margin-top:6px;">📅 {fmt_date(start_date)} → {fmt_date(end_date)}</span>'
         f'<div style="color: #64748B; font-size: 0.78rem; margin-top: 6px;">Window: {total_days_selected} Days · Local SQLite</div>'
         f'</div>',
         unsafe_allow_html=True
     )
 
-# KPI Scorecard Row 1
+st.markdown("#### 📊 Key Metrics")
 kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 with kpi1:
     growth_symbol = "▲" if total_net_growth >= 0 else "▼"
     st.metric(
         label="Total Active Followers",
-        value=format_number(total_current_followers),
-        delta=f"{growth_symbol} {format_number(total_net_growth)} ({overall_growth_pct:+.1f}%)"
+        value=fmt_count(total_current_followers),
+        delta=f"{growth_symbol} {fmt_delta(total_net_growth)} ({fmt_pct(overall_growth_pct)})"
     )
 
 with kpi2:
     st.metric(
         label="Daily Growth Velocity",
-        value=f"{overall_daily_velocity:+.1f} / day",
+        value=f"{overall_daily_velocity:+,.1f} / day",
         delta=f"Over {total_days_selected} days"
     )
 
@@ -876,17 +1222,17 @@ with kpi3:
     st.metric(
         label="Dominant Platform",
         value=top_platform_row['platform'],
-        delta=f"{format_number(top_platform_row['current_followers'])} ({top_share:.1f}% share)"
+        delta=f"{fmt_count(top_platform_row['current_followers'])} ({fmt_pct(top_share, signed=False)} share)"
     )
 
 with kpi4:
     st.metric(
         label="Fastest Growing Channel",
         value=fastest_growing_row['platform'],
-        delta=f"{fastest_growing_row['growth_pct']:+.1f}% expansion"
+        delta=f"{fmt_pct(fastest_growing_row['growth_pct'])} expansion"
     )
 
-# KPI Scorecard Row 2: Engagement & Spike Highlights
+st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
 kpi5, kpi6, kpi7, kpi8 = st.columns(4)
 
 with kpi5:
@@ -903,7 +1249,7 @@ with kpi6:
     avg_fpp = valid_fpp.mean() if not valid_fpp.empty else 0
     st.metric(
         label="Avg Followers / Post",
-        value=format_number(avg_fpp) if avg_fpp > 0 else "N/A",
+        value=fmt_count(avg_fpp) if avg_fpp > 0 else "N/A",
         delta="Content Authority Rate"
     )
 
@@ -911,7 +1257,7 @@ with kpi7:
     st.metric(
         label="Peak Surge Date",
         value=best_surge_date,
-        delta=f"+{format_number(best_surge_val)} peak single-day gain" if best_surge_val > 0 else "No single day spike"
+        delta=f"{fmt_delta(best_surge_val)} peak single-day gain" if best_surge_val > 0 else "No single day spike"
     )
 
 with kpi8:
@@ -922,152 +1268,117 @@ with kpi8:
     )
 
 # Explicitly defined Top Performer card (no vague "best" label)
-st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
-tp_col_left, tp_col_right = st.columns([1.2, 2.8])
-with tp_col_left:
-    tp_criterion = st.radio(
-        "Top Performer Metric",
-        options=[
-            "Absolute Follower Gain",
-            "Relative Growth %",
-            "Total Followers",
-        ],
-        index=0,
-        horizontal=False,
-        help="Defines exactly how the Top Performer account below is chosen within the selected date window."
+st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+with st.container(border=True):
+    tp_col_left, tp_col_right = st.columns([1.2, 2.8])
+    with tp_col_left:
+        tp_criterion = st.radio(
+            "Top Performer Metric",
+            options=[
+                "Absolute Follower Gain",
+                "Relative Growth %",
+                "Total Followers",
+            ],
+            index=0,
+            horizontal=False,
+            help="Defines exactly how the Top Performer account below is chosen within the selected date window."
+        )
+
+    tp_specs = {
+        "Absolute Follower Gain": {
+            "col": "net_growth",
+            "formula": "Latest Followers − Start Followers",
+            "description": "Account that gained the largest raw number of new followers in the selected date window.",
+        },
+        "Relative Growth %": {
+            "col": "growth_pct",
+            "formula": "(Latest − Start) ÷ Start × 100",
+            "description": "Account with the highest percentage expansion relative to its starting follower count in the window.",
+        },
+        "Total Followers": {
+            "col": "latest_followers",
+            "formula": "Latest Snapshot Followers",
+            "description": "Account with the largest current audience on its most recent snapshot in the selected date window.",
+        },
+    }
+
+    tp_spec = tp_specs[tp_criterion]
+    tp_max_val = acc_summary_df[tp_spec["col"]].max()
+    tp_winners = acc_summary_df[acc_summary_df[tp_spec["col"]] == tp_max_val]
+    tp_row = tp_winners.iloc[0]
+    tp_tied_note = (
+        f" • <em>Tied with {len(tp_winners) - 1} other account(s)</em>"
+        if len(tp_winners) > 1 else ""
     )
 
-tp_specs = {
-    "Absolute Follower Gain": {
-        "col": "net_growth",
-        "formula": "Latest Followers − Start Followers",
-        "description": "Account that gained the largest raw number of new followers in the selected date window.",
-    },
-    "Relative Growth %": {
-        "col": "growth_pct",
-        "formula": "(Latest − Start) ÷ Start × 100",
-        "description": "Account with the highest percentage expansion relative to its starting follower count in the window.",
-    },
-    "Total Followers": {
-        "col": "latest_followers",
-        "formula": "Latest Snapshot Followers",
-        "description": "Account with the largest current audience on its most recent snapshot in the selected date window.",
-    },
-}
+    if tp_criterion == "Absolute Follower Gain":
+        tp_headline_val = f"{int(tp_row['net_growth']):+,d} followers"
+    elif tp_criterion == "Relative Growth %":
+        tp_headline_val = f"{float(tp_row['growth_pct']):+.1f}%"
+    else:
+        tp_headline_val = f"{int(tp_row['latest_followers']):,d} followers"
 
-tp_spec = tp_specs[tp_criterion]
-tp_max_val = acc_summary_df[tp_spec["col"]].max()
-tp_winners = acc_summary_df[acc_summary_df[tp_spec["col"]] == tp_max_val]
-tp_row = tp_winners.iloc[0]
-tp_tied_note = (
-    f" • <em>Tied with {len(tp_winners) - 1} other account(s)</em>"
-    if len(tp_winners) > 1 else ""
-)
+    tp_color = get_platform_color(tp_row["platform"])
+    tp_creator_esc = html.escape(str(tp_row["creator"]))
+    tp_platform_esc = html.escape(str(tp_row["platform"]))
+    tp_username_esc = html.escape(str(tp_row["username"]))
 
-if tp_criterion == "Absolute Follower Gain":
-    tp_headline_val = f"{int(tp_row['net_growth']):+,d} followers"
-elif tp_criterion == "Relative Growth %":
-    tp_headline_val = f"{float(tp_row['growth_pct']):+.1f}%"
-else:
-    tp_headline_val = f"{int(tp_row['latest_followers']):,d} followers"
+    with tp_col_right:
+        # Single-line HTML avoids leading 4+ spaces, which CommonMark would render as a code block.
+        tp_card_html = (
+            f'<div style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.16) 0%, rgba(15, 23, 42, 0.88) 100%); '
+            f'border: 1px solid rgba(99, 102, 241, 0.45); border-left: 5px solid {tp_color}; border-radius: 12px; '
+            f'padding: 16px 20px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);">'
+            f'<div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px;">'
+            f'<div>'
+            f'<div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #A5B4FC;">'
+            f'🏅 TOP PERFORMER — BY {html.escape(tp_criterion.upper())}</div>'
+            f'<div style="font-size: 1.55rem; font-weight: 800; color: #F8FAFC; margin-top: 4px;">'
+            f'{tp_creator_esc} · {tp_platform_esc} '
+            f'<span style="font-size: 0.95rem; font-weight: 500; color: #94A3B8;">(@{tp_username_esc})</span></div>'
+            f'</div>'
+            f'<div style="text-align: right;">'
+            f'<div style="font-size: 1.55rem; font-weight: 800; color: #6EE7B7;">{tp_headline_val}</div>'
+            f'<div style="font-size: 0.76rem; color: #94A3B8;">{tp_row["earliest_date"]} → {tp_row["latest_date"]}{tp_tied_note}</div>'
+            f'</div></div>'
+            f'<div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); font-size: 0.84rem; color: #CBD5E1;">'
+            f'<strong style="color: #E2E8F0;">Definition:</strong> {html.escape(tp_spec["description"])}<br/>'
+            f'<strong style="color: #E2E8F0;">Formula:</strong> <code>{html.escape(tp_spec["formula"])}</code>'
+            f' &nbsp;|&nbsp; Start: {int(tp_row["start_followers"]):,d}'
+            f' &nbsp;|&nbsp; Latest: {int(tp_row["latest_followers"]):,d}'
+            f' &nbsp;|&nbsp; Net Gain: {int(tp_row["net_growth"]):+,d}'
+            f' &nbsp;|&nbsp; Growth: {float(tp_row["growth_pct"]):+.1f}%'
+            f'</div></div>'
+        )
+        st.markdown(tp_card_html, unsafe_allow_html=True)
 
-tp_color = get_platform_color(tp_row["platform"])
-tp_creator_esc = html.escape(str(tp_row["creator"]))
-tp_platform_esc = html.escape(str(tp_row["platform"]))
-tp_username_esc = html.escape(str(tp_row["username"]))
-
-with tp_col_right:
-    tp_card_html = (
-        f'<div style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.16) 0%, rgba(15, 23, 42, 0.88) 100%); '
-        f'border: 1px solid rgba(99, 102, 241, 0.45); border-left: 5px solid {tp_color}; border-radius: 12px; '
-        f'padding: 16px 20px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);">'
-        f'<div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px;">'
-        f'<div>'
-        f'<div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #A5B4FC;">'
-        f'🏅 TOP PERFORMER — BY {html.escape(tp_criterion.upper())}</div>'
-        f'<div style="font-size: 1.55rem; font-weight: 800; color: #F8FAFC; margin-top: 4px;">'
-        f'{tp_creator_esc} · {tp_platform_esc} '
-        f'<span style="font-size: 0.95rem; font-weight: 500; color: #94A3B8;">(@{tp_username_esc})</span></div>'
-        f'</div>'
-        f'<div style="text-align: right;">'
-        f'<div style="font-size: 1.55rem; font-weight: 800; color: #6EE7B7;">{tp_headline_val}</div>'
-        f'<div style="font-size: 0.76rem; color: #94A3B8;">{tp_row["earliest_date"]} → {tp_row["latest_date"]}{tp_tied_note}</div>'
-        f'</div></div>'
-        f'<div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); font-size: 0.84rem; color: #CBD5E1;">'
-        f'<strong style="color: #E2E8F0;">Definition:</strong> {html.escape(tp_spec["description"])}<br/>'
-        f'<strong style="color: #E2E8F0;">Formula:</strong> <code>{html.escape(tp_spec["formula"])}</code>'
-        f' &nbsp;|&nbsp; Start: {int(tp_row["start_followers"]):,d}'
-        f' &nbsp;|&nbsp; Latest: {int(tp_row["latest_followers"]):,d}'
-        f' &nbsp;|&nbsp; Net Gain: {int(tp_row["net_growth"]):+,d}'
-        f' &nbsp;|&nbsp; Growth: {float(tp_row["growth_pct"]):+.1f}%'
-        f'</div></div>'
+# 7-Day & 30-Day Rolling Lookbacks grouped cleanly
+st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+st.markdown("#### ⏱️ Rolling Lookbacks (7-Day & 30-Day)")
+with st.container(border=True):
+    render_lookback_strip(
+        summary_7d,
+        period_label="7-Day",
+        target_days=7,
+        wide_threshold=3,
+        gap_title="Actual Lookback Gap Used",
+        missing_delta=f"{missing_7d_count} account(s) without prior data",
     )
-    st.markdown(tp_card_html, unsafe_allow_html=True)
 
-# 7-Day Growth strip (handles missing exact dates automatically)
-st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
-g7_col1, g7_col2, g7_col3 = st.columns(3)
-with g7_col1:
-    if has_7d_data:
-        g7_sym = "▲" if total_growth_7d >= 0 else "▼"
-        st.metric(
-            label="7-Day Follower Growth (~7d ago)",
-            value=f"{total_growth_7d:+,d}",
-            delta=f"{g7_sym} {total_growth_7d_pct:+.1f}% vs closest prior snapshot"
+    # 30-Day Growth strip (rendered ONLY when enough history exists: 20–45d prior snapshot)
+    if has_30d_data:
+        st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+        render_lookback_strip(
+            summary_30d,
+            period_label="30-Day",
+            target_days=30,
+            wide_threshold=7,
+            gap_title="Actual 30d Lookback Gap Used",
+            missing_delta=f"{missing_30d_count} account(s) skipped (<20d / >45d)",
+            range_note=" (20–45d)",
         )
     else:
-        st.metric(
-            label="7-Day Follower Growth (~7d ago)",
-            value="N/A",
-            delta="Need ≥2 dates per account"
-        )
-
-with g7_col2:
-    if has_7d_data:
-        gap_label = f"{min_gap_7d}d" if min_gap_7d == max_gap_7d else f"{min_gap_7d}d–{max_gap_7d}d"
-        gap_note = "⚠️ Some gaps > 3d from target" if far_7d_count > 0 else "Within ±3d of exact 7-day target"
-        st.metric(
-            label="Actual Lookback Gap Used",
-            value=gap_label,
-            delta=gap_note
-        )
-    else:
-        st.metric(label="Actual Lookback Gap Used", value="N/A", delta="No prior snapshot")
-
-with g7_col3:
-    st.metric(
-        label="7-Day Date Matching",
-        value=f"{exact_7d_count} exact · {approx_7d_count} closest",
-        delta=f"{missing_7d_count} account(s) without prior data" if missing_7d_count > 0 else "All monitored accounts matched"
-    )
-
-# 30-Day Growth strip (rendered ONLY when enough history exists: 20–45d prior snapshot)
-if has_30d_data:
-    st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
-    g30_col1, g30_col2, g30_col3 = st.columns(3)
-    with g30_col1:
-        g30_sym = "▲" if total_growth_30d >= 0 else "▼"
-        st.metric(
-            label="30-Day Follower Growth (~30d ago)",
-            value=f"{total_growth_30d:+,d}",
-            delta=f"{g30_sym} {total_growth_30d_pct:+.1f}% vs closest snapshot (20–45d)"
-        )
-    with g30_col2:
-        gap30_label = f"{min_gap_30d}d" if min_gap_30d == max_gap_30d else f"{min_gap_30d}d–{max_gap_30d}d"
-        gap30_note = "⚠️ Some gaps > 7d from target" if far_30d_count > 0 else "Within ±7d of exact 30-day target"
-        st.metric(
-            label="Actual 30d Lookback Gap Used",
-            value=gap30_label,
-            delta=gap30_note
-        )
-    with g30_col3:
-        st.metric(
-            label="30-Day Date Matching",
-            value=f"{exact_30d_count} exact · {approx_30d_count} closest",
-            delta=f"{missing_30d_count} account(s) skipped (<20d / >45d)" if missing_30d_count > 0 else "All monitored accounts matched"
-        )
-else:
-    st.caption("ℹ️ 30-day growth is hidden because no account has a snapshot between 20 and 45 days before its latest date in this window.")
+        st.caption("ℹ️ 30-day growth is hidden because no account has a snapshot between 20 and 45 days before its latest date in this window.")
 
 # Rule-based computed insights (deterministic, zero LLM)
 computed_insights = generate_rule_based_insights(
@@ -1101,18 +1412,18 @@ if computed_insights:
                 )
                 st.markdown(card_html, unsafe_allow_html=True)
 
-st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
-
+st.divider()
 
 # ---------------------------------------------------------
 # 7. MULTI-TAB DASHBOARD SUITE
 # ---------------------------------------------------------
-tab_overview, tab_trends, tab_comparison, tab_explorer, tab_studio = st.tabs([
-    "📊 Executive Overview",
-    "📈 Velocity & Milestones",
-    "⚔️ Creator Benchmark",
-    "🔍 Account Deep-Dive",
-    "⚙️ Data Studio & CSV"
+tab_overview, tab_trends, tab_comparison, tab_studio, tab_raw, tab_about = st.tabs([
+    "📊 Overview",
+    "📈 Growth",
+    "⚔️ Compare Creators",
+    "➕ Add Data",
+    "🗂️ Raw Data",
+    "ℹ️ About"
 ])
 
 # =========================================================
@@ -1137,117 +1448,131 @@ with tab_overview:
         )
         platform_time_df['prev_followers'] = platform_time_df.groupby('platform')['followers'].shift(1)
         platform_time_df['change_str'] = platform_time_df.apply(
-            lambda r: (
-                f"{int(r['followers'] - r['prev_followers']):+,d} "
-                f"({(r['followers'] - r['prev_followers']) / r['prev_followers'] * 100:+.1f}%)"
-                if pd.notna(r['prev_followers']) and r['prev_followers'] > 0
-                else (f"{int(r['followers'] - r['prev_followers']):+,d}" if pd.notna(r['prev_followers']) else "Window start")
-            ),
+            lambda r: format_change_str(r['followers'], r['prev_followers']),
             axis=1
         )
         platform_time_df['followers_str'] = platform_time_df['followers'].apply(lambda x: f"{int(x):,d}")
         platform_time_df['date_str'] = platform_time_df['date'].dt.strftime('%b %d, %Y')
 
-        fig_time = px.line(
-            platform_time_df,
-            x='date',
-            y='followers',
-            color='platform',
-            color_discrete_map=PLATFORM_COLORS,
-            markers=True,
-            custom_data=['platform', 'creators_list', 'date_str', 'followers_str', 'change_str'],
-            title="Follower Trajectory by Platform"
-        )
-        fig_time.update_traces(
-            line=dict(width=3),
-            marker=dict(size=6),
-            hovertemplate=(
-                "<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
-                "Date: %{customdata[2]}<br>"
-                "Followers: <b>%{customdata[3]}</b><br>"
-                "Change: %{customdata[4]}"
-                "<extra></extra>"
+        if platform_time_df['date'].nunique() < 2:
+            st.info(
+                "📈 **Not enough dates for a trajectory chart** (only 1 snapshot date in the active window). "
+                "Widen the **Date Window** in the sidebar or log another snapshot in **➕ Add Data**."
             )
-        )
-        apply_chart_theme(fig_time)
-        fig_time.update_layout(yaxis_title="Follower Count", xaxis_title="Date")
-        st.plotly_chart(fig_time, use_container_width=True)
+        else:
+            fig_time = px.line(
+                platform_time_df,
+                x='date',
+                y='followers',
+                color='platform',
+                color_discrete_map=PLATFORM_COLORS,
+                markers=True,
+                custom_data=['platform', 'creators_list', 'date_str', 'followers_str', 'change_str'],
+                title="Follower Trajectory by Platform"
+            )
+            fig_time.update_traces(
+                line=dict(width=3),
+                marker=dict(size=6),
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
+                    "Date: %{customdata[2]}<br>"
+                    "Followers: <b>%{customdata[3]}</b><br>"
+                    "Change: %{customdata[4]}"
+                    "<extra></extra>"
+                )
+            )
+            apply_chart_theme(fig_time)
+            fig_time.update_layout(yaxis_title="Follower Count", xaxis_title="Date")
+            st.plotly_chart(fig_time, use_container_width=True)
 
     with c_right:
-        # Platform Distribution Donut with exact followers & growth on hover
-        donut_df = platform_agg.copy()
-        donut_df['share_str'] = donut_df['current_followers'].apply(
-            lambda x: f"{x / total_current_followers * 100:.1f}%" if total_current_followers > 0 else "0.0%"
-        )
-        donut_df['followers_str'] = donut_df['current_followers'].apply(lambda x: f"{int(x):,d}")
-        donut_df['growth_str'] = donut_df.apply(
-            lambda r: f"{int(r['net_growth']):+,d} ({float(r['growth_pct']):+.1f}%)", axis=1
-        )
-        donut_df['latest_date_str'] = end_date.strftime('%b %d, %Y')
+        # Use hovertext instead of customdata because px.pie indexes customdata differently across Plotly 5 and 6.
+        if platform_agg['current_followers'].sum() <= 0:
+            st.info(
+                "🍩 **Audience Share unavailable** — selected accounts currently have 0 followers. "
+                "Log a snapshot with > 0 followers in **➕ Add Data** to chart platform share."
+            )
+        else:
+            donut_df = platform_agg.copy()
+            donut_df['share_str'] = donut_df['current_followers'].apply(
+                lambda x: f"{x / total_current_followers * 100:.1f}%" if total_current_followers > 0 else "0.0%"
+            )
+            donut_df['followers_str'] = donut_df['current_followers'].apply(lambda x: f"{int(x):,d}")
+            donut_df['growth_str'] = donut_df.apply(
+                lambda r: f"{int(r['net_growth']):+,d} ({float(r['growth_pct']):+.1f}%)", axis=1
+            )
+            donut_df['latest_date_str'] = end_date.strftime('%b %d, %Y')
 
-        donut_hover = [
-            f"<b>{r['platform']}</b><br>"
-            f"As of: {r['latest_date_str']}<br>"
-            f"Followers: <b>{r['followers_str']}</b> ({r['share_str']})<br>"
-            f"Period Growth: {r['growth_str']}"
-            for _, r in donut_df.iterrows()
-        ]
-        fig_donut = px.pie(
-            donut_df,
-            names='platform',
-            values='current_followers',
-            color='platform',
-            color_discrete_map=PLATFORM_COLORS,
-            hole=0.55,
-            title="Audience Share by Platform"
-        )
-        fig_donut.update_traces(
-            textposition='inside',
-            textinfo='percent+label',
-            hovertext=donut_hover,
-            hoverinfo='text'
-        )
-        apply_chart_theme(fig_donut)
-        st.plotly_chart(fig_donut, use_container_width=True)
+            donut_hover = [
+                f"<b>{r['platform']}</b><br>"
+                f"As of: {r['latest_date_str']}<br>"
+                f"Followers: <b>{r['followers_str']}</b> ({r['share_str']})<br>"
+                f"Period Growth: {r['growth_str']}"
+                for _, r in donut_df.iterrows()
+            ]
+            fig_donut = px.pie(
+                donut_df,
+                names='platform',
+                values='current_followers',
+                color='platform',
+                color_discrete_map=PLATFORM_COLORS,
+                hole=0.55,
+                title="Audience Share by Platform"
+            )
+            fig_donut.update_traces(
+                textposition='inside',
+                textinfo='percent+label',
+                hovertext=donut_hover,
+                hoverinfo='text'
+            )
+            apply_chart_theme(fig_donut)
+            st.plotly_chart(fig_donut, use_container_width=True)
 
+    st.divider()
     # Row 2: Cumulative Area Growth & Performance Matrix
     c_area, c_matrix = st.columns([1, 1])
     
     with c_area:
         # Stacked Area Audience Expansion
-        fig_area = px.area(
-            platform_time_df,
-            x='date',
-            y='followers',
-            color='platform',
-            color_discrete_map=PLATFORM_COLORS,
-            custom_data=['platform', 'creators_list', 'date_str', 'followers_str', 'change_str'],
-            title="Cumulative Ecosystem Expansion"
-        )
-        fig_area.update_traces(
-            hovertemplate=(
-                "<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
-                "Date: %{customdata[2]}<br>"
-                "Followers: <b>%{customdata[3]}</b><br>"
-                "Change: %{customdata[4]}"
-                "<extra></extra>"
+        if platform_time_df['date'].nunique() < 2:
+            st.info(
+                "📊 **Cumulative Expansion needs ≥ 2 snapshot dates.** "
+                "Expand the Date Window in the sidebar or add another snapshot in **➕ Add Data**."
             )
-        )
-        apply_chart_theme(fig_area)
-        fig_area.update_layout(yaxis_title="Combined Followers", xaxis_title="Date")
-        st.plotly_chart(fig_area, use_container_width=True)
+        else:
+            fig_area = px.area(
+                platform_time_df,
+                x='date',
+                y='followers',
+                color='platform',
+                color_discrete_map=PLATFORM_COLORS,
+                custom_data=['platform', 'creators_list', 'date_str', 'followers_str', 'change_str'],
+                title="Cumulative Ecosystem Expansion"
+            )
+            fig_area.update_traces(
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
+                    "Date: %{customdata[2]}<br>"
+                    "Followers: <b>%{customdata[3]}</b><br>"
+                    "Change: %{customdata[4]}"
+                    "<extra></extra>"
+                )
+            )
+            apply_chart_theme(fig_area)
+            fig_area.update_layout(yaxis_title="Combined Followers", xaxis_title="Date")
+            st.plotly_chart(fig_area, use_container_width=True)
 
     with c_matrix:
         # Platform Performance Summary Table
         st.markdown("<h4 style='color: #F8FAFC; margin-bottom: 8px;'>Platform Growth Scorecard</h4>", unsafe_allow_html=True)
         display_platform_df = platform_agg.copy()
         if total_current_followers > 0:
-            display_platform_df['Audience Share'] = (display_platform_df['current_followers'] / total_current_followers * 100).round(1).astype(str) + "%"
+            display_platform_df['Audience Share'] = (display_platform_df['current_followers'] / total_current_followers * 100).apply(lambda x: fmt_pct(x, signed=False))
         else:
             display_platform_df['Audience Share'] = "0.0%"
-        display_platform_df['Growth Rate'] = display_platform_df['growth_pct'].apply(lambda x: f"{x:+.2f}%")
-        display_platform_df['Net Gained'] = display_platform_df['net_growth'].apply(lambda x: f"{int(x):+,d}")
-        display_platform_df['Current Followers'] = display_platform_df['current_followers'].apply(lambda x: f"{int(x):,d}")
+        display_platform_df['Growth Rate'] = display_platform_df['growth_pct'].apply(fmt_pct)
+        display_platform_df['Net Gained'] = display_platform_df['net_growth'].apply(fmt_delta)
+        display_platform_df['Current Followers'] = display_platform_df['current_followers'].apply(fmt_count)
         display_platform_df = display_platform_df[['platform', 'Current Followers', 'Net Gained', 'Growth Rate', 'Audience Share']]
         display_platform_df.columns = ['Platform', 'Current Followers', 'Net Gained', 'Growth %', 'Share']
         
@@ -1265,60 +1590,61 @@ with tab_trends:
     dod_df['date_str'] = dod_df['date'].dt.strftime('%b %d, %Y')
     dod_df['prev_total'] = dod_df['followers'].shift(1)
     dod_df['change_str'] = dod_df.apply(
-        lambda r: (
-            f"{int(r['daily_net_gain']):+,d} ({r['daily_net_gain'] / r['prev_total'] * 100:+.2f}%)"
-            if pd.notna(r['prev_total']) and r['prev_total'] > 0
-            else (f"{int(r['daily_net_gain']):+,d}" if pd.notna(r['prev_total']) else "Window start")
-        ),
+        lambda r: format_change_str(r['followers'], r['prev_total']),
         axis=1
     )
     dod_df['total_str'] = dod_df['followers'].apply(lambda x: f"{int(x):,d}")
     dod_df['avg_str'] = dod_df['7d_rolling_avg'].apply(lambda x: f"{float(x):+,.1f} / day")
     dod_scope = ", ".join(selected_creators) if len(selected_creators) <= 3 else f"{len(selected_creators)} creators"
 
-    fig_dod = go.Figure()
-    
-    # Net Gain Bars (colored green for gain, red for loss)
-    bar_colors = ["#10B981" if val >= 0 else "#EF4444" for val in dod_df['daily_net_gain']]
-    fig_dod.add_trace(go.Bar(
-        x=dod_df['date'],
-        y=dod_df['daily_net_gain'],
-        name="Net Daily Change",
-        marker_color=bar_colors,
-        opacity=0.85,
-        customdata=np.stack([dod_df['date_str'], dod_df['change_str'], dod_df['total_str']], axis=-1),
-        hovertemplate=(
-            f"<b>Net Daily Change</b> · {dod_scope}<br>"
-            "Date: %{customdata[0]}<br>"
-            "Change: <b>%{customdata[1]}</b><br>"
-            "Total Followers: %{customdata[2]}"
-            "<extra></extra>"
+    if len(dod_df) < 2:
+        st.info(
+            "📈 **Day-over-Day Momentum needs ≥ 2 snapshot dates.** "
+            "Widen the Date Window in the sidebar or record another snapshot in **➕ Add Data**."
         )
-    ))
-    
-    # Rolling 7-day Average Trend line
-    fig_dod.add_trace(go.Scatter(
-        x=dod_df['date'],
-        y=dod_df['7d_rolling_avg'],
-        name="7-Day Rolling Trend",
-        line=dict(color="#F59E0B", width=3),
-        customdata=np.stack([dod_df['date_str'], dod_df['avg_str'], dod_df['total_str']], axis=-1),
-        hovertemplate=(
-            f"<b>7-Day Rolling Avg</b> · {dod_scope}<br>"
-            "Date: %{customdata[0]}<br>"
-            "Avg Change: <b>%{customdata[1]}</b><br>"
-            "Total Followers: %{customdata[2]}"
-            "<extra></extra>"
-        )
-    ))
-    
-    fig_dod.update_layout(title="Day-over-Day Follower Change & Momentum (7-Day Average)")
-    apply_chart_theme(fig_dod)
-    fig_dod.update_layout(yaxis_title="Net New Followers", xaxis_title="Date")
-    st.plotly_chart(fig_dod, use_container_width=True)
+    else:
+        fig_dod = go.Figure()
+        
+        bar_colors = ["#10B981" if val >= 0 else "#EF4444" for val in dod_df['daily_net_gain']]
+        fig_dod.add_trace(go.Bar(
+            x=dod_df['date'],
+            y=dod_df['daily_net_gain'],
+            name="Net Daily Change",
+            marker_color=bar_colors,
+            opacity=0.85,
+            customdata=np.stack([dod_df['date_str'], dod_df['change_str'], dod_df['total_str']], axis=-1),
+            hovertemplate=(
+                f"<b>Net Daily Change</b> · {dod_scope}<br>"
+                "Date: %{customdata[0]}<br>"
+                "Change: <b>%{customdata[1]}</b><br>"
+                "Total Followers: %{customdata[2]}"
+                "<extra></extra>"
+            )
+        ))
+        
+        fig_dod.add_trace(go.Scatter(
+            x=dod_df['date'],
+            y=dod_df['7d_rolling_avg'],
+            name="7-Day Rolling Trend",
+            line=dict(color="#F59E0B", width=3),
+            customdata=np.stack([dod_df['date_str'], dod_df['avg_str'], dod_df['total_str']], axis=-1),
+            hovertemplate=(
+                f"<b>7-Day Rolling Avg</b> · {dod_scope}<br>"
+                "Date: %{customdata[0]}<br>"
+                "Avg Change: <b>%{customdata[1]}</b><br>"
+                "Total Followers: %{customdata[2]}"
+                "<extra></extra>"
+            )
+        ))
+        
+        fig_dod.update_layout(title="Day-over-Day Follower Change & Momentum (7-Day Average)")
+        apply_chart_theme(fig_dod)
+        fig_dod.update_layout(yaxis_title="Net New Followers", xaxis_title="Date")
+        st.plotly_chart(fig_dod, use_container_width=True)
 
+    st.divider()
     # Milestone Projection Module
-    st.markdown("#### 🎯 Next Milestone Calculator")
+    st.markdown("#### 🎯 Next Milestone & Surge Highlights")
     st.markdown("Forecast calculated based on current daily velocity across the selected date window.")
 
     col_proj1, col_proj2 = st.columns([1, 1])
@@ -1367,51 +1693,17 @@ with tab_trends:
         top_spikes = daily_total_df[daily_total_df['daily_net_gain'] > 0].nlargest(4, 'daily_net_gain')[['date', 'daily_net_gain']]
         if not top_spikes.empty:
             top_spikes_display = top_spikes.copy()
-            top_spikes_display['Date'] = top_spikes_display['date'].dt.strftime('%A, %b %d, %Y')
-            top_spikes_display['Followers Gained'] = top_spikes_display['daily_net_gain'].apply(lambda x: f"+{int(x):,d}")
+            top_spikes_display['Date'] = top_spikes_display['date'].apply(fmt_date)
+            top_spikes_display['Followers Gained'] = top_spikes_display['daily_net_gain'].apply(fmt_delta)
             top_spikes_display = top_spikes_display[['Date', 'Followers Gained']]
             st.dataframe(top_spikes_display, hide_index=True, use_container_width=True)
         else:
             st.info("No single positive surge days recorded.")
 
+    st.divider()
     # Per-Account 7-Day Growth Breakdown (closest available date handling)
     st.markdown("#### 📅 7-Day Growth by Account (Closest Available Date)")
-    g7_rows = []
-    for _, row in acc_summary_df.iterrows():
-        if pd.notna(row['growth_7d']):
-            gap = int(row['days_gap_7d'])
-            if gap == 7:
-                match_label = "✅ Exact (7d)"
-            elif abs(gap - 7) <= 3:
-                match_label = f"≈ Closest ({gap}d)"
-            else:
-                match_label = f"⚠️ Wide gap ({gap}d)"
-            g7_rows.append({
-                'Creator': row['creator'],
-                'Platform': row['platform'],
-                'Latest Date': row['latest_date'],
-                'Latest': f"{int(row['latest_followers']):,d}",
-                'Ref Date (~7d ago)': row['ref_date_7d'],
-                'Ref Followers': f"{int(row['ref_followers_7d']):,d}",
-                'Match': match_label,
-                '7d Gain': f"{int(row['growth_7d']):+,d}",
-                '7d %': f"{float(row['growth_7d_pct']):+.1f}%",
-                '_sort': float(row['growth_7d']),
-            })
-        else:
-            g7_rows.append({
-                'Creator': row['creator'],
-                'Platform': row['platform'],
-                'Latest Date': row['latest_date'],
-                'Latest': f"{int(row['latest_followers']):,d}",
-                'Ref Date (~7d ago)': "—",
-                'Ref Followers': "—",
-                'Match': "N/A (<2 dates)",
-                '7d Gain': "N/A",
-                '7d %': "N/A",
-                '_sort': float('-inf'),
-            })
-    g7_table = pd.DataFrame(g7_rows).sort_values('_sort', ascending=False).drop(columns=['_sort'])
+    g7_table = build_lookback_table(acc_summary_df, "7d", target_days=7, wide_threshold=3, include_missing=True)
     st.dataframe(g7_table, hide_index=True, use_container_width=True)
     if approx_7d_count > 0:
         st.caption(
@@ -1425,29 +1717,7 @@ with tab_trends:
     # Per-Account 30-Day Growth Breakdown (rendered ONLY when enough history exists)
     if has_30d_data:
         st.markdown("#### 🗓️ 30-Day Growth by Account (Closest Available Date, 20–45d)")
-        g30_rows = []
-        for _, row in acc_summary_df.iterrows():
-            if pd.notna(row['growth_30d']):
-                gap = int(row['days_gap_30d'])
-                if gap == 30:
-                    match_label = "✅ Exact (30d)"
-                elif abs(gap - 30) <= 7:
-                    match_label = f"≈ Closest ({gap}d)"
-                else:
-                    match_label = f"⚠️ Wide gap ({gap}d)"
-                g30_rows.append({
-                    'Creator': row['creator'],
-                    'Platform': row['platform'],
-                    'Latest Date': row['latest_date'],
-                    'Latest': f"{int(row['latest_followers']):,d}",
-                    'Ref Date (~30d ago)': row['ref_date_30d'],
-                    'Ref Followers': f"{int(row['ref_followers_30d']):,d}",
-                    'Match': match_label,
-                    '30d Gain': f"{int(row['growth_30d']):+,d}",
-                    '30d %': f"{float(row['growth_30d_pct']):+.1f}%",
-                    '_sort': float(row['growth_30d']),
-                })
-        g30_table = pd.DataFrame(g30_rows).sort_values('_sort', ascending=False).drop(columns=['_sort'])
+        g30_table = build_lookback_table(acc_summary_df, "30d", target_days=30, wide_threshold=7, include_missing=False)
         st.dataframe(g30_table, hide_index=True, use_container_width=True)
         if approx_30d_count > 0 or missing_30d_count > 0:
             st.caption(
@@ -1469,6 +1739,14 @@ with tab_comparison:
     
     if len(selected_creators) < 2:
         st.info("💡 You currently have 1 creator selected. Select 2 or more creators from the sidebar filter to enable comparative benchmarking!")
+    elif filtered_df['creator'].nunique() < 2:
+        _with_data = sorted(filtered_df['creator'].unique().tolist())
+        st.info(
+            f"💡 Only **{', '.join(_with_data)}** has snapshots in this date window — the comparison "
+            "charts below will show just that creator. **Next steps:** set the sidebar Quick Presets to "
+            "*All Time* (or widen the Date Window), or record/upload snapshots for the other selected "
+            "creators in the **➕ Add Data** tab."
+        )
     
     # Creator Aggregate Performance (Accurately comparing LATEST snapshots per creator)
     creator_summary = acc_summary_df.groupby('creator').agg(
@@ -1542,6 +1820,7 @@ with tab_comparison:
         fig_growth_c.update_layout(yaxis_title="Net Gain", xaxis_title="Creator")
         st.plotly_chart(fig_growth_c, use_container_width=True)
 
+    st.divider()
     # Interactive Creator × Platform Comparison Heatmap
     st.markdown("#### 🔥 Creator × Platform Comparison Heatmap")
     heatmap_metric = st.radio(
@@ -1617,11 +1896,11 @@ with tab_comparison:
                 val = float(rec[hm_val_col])
                 z_row.append(val)
                 if heatmap_metric == "Growth %":
-                    t_row.append(f"{val:+.1f}%")
+                    t_row.append(fmt_pct(val))
                 elif heatmap_metric == "Current Followers":
-                    t_row.append(format_number(val))
+                    t_row.append(fmt_count(val))
                 else:
-                    t_row.append(f"{'+' if val >= 0 else ''}{format_number(val)}")
+                    t_row.append(fmt_delta(val))
                 h_row.append(
                     f"<b>{c} · {p}</b><br>"
                     f"Current: {int(rec['latest_followers']):,d}<br>"
@@ -1669,10 +1948,10 @@ with tab_comparison:
 
     def _fmt_hm_val(val):
         if heatmap_metric == "Growth %":
-            return f"{float(val):+.1f}%"
+            return fmt_pct(val)
         elif heatmap_metric == "Current Followers":
-            return f"{int(val):,d}"
-        return f"{int(val):+,d}"
+            return fmt_count(val)
+        return fmt_delta(val)
 
     hm_i1, hm_i2, hm_i3 = st.columns(3)
     with hm_i1:
@@ -1723,8 +2002,9 @@ with tab_comparison:
     fig_grouped.update_layout(yaxis_title="Followers", xaxis_title="Creator")
     st.plotly_chart(fig_grouped, use_container_width=True)
 
+    st.divider()
     # Benchmark Leaderboard Table
-    st.markdown("#### Benchmarking Scorecard")
+    st.markdown("#### 📋 Benchmarking Scorecard & Growth Index")
     bench_table = creator_summary.copy()
     bench_table['Current Followers'] = bench_table['total_followers'].apply(lambda x: f"{int(x):,d}")
     bench_table['Net Gain'] = bench_table['net_growth'].apply(lambda x: f"{int(x):+,d}")
@@ -1747,36 +2027,44 @@ with tab_comparison:
         lambda r: f"{int(r['net_growth']):+,d} ({float(r['growth_rate']):+.1f}%)", axis=1
     )
 
-    fig_index = px.bar(
-        index_df,
-        x='creator',
-        y='growth_index',
-        color='creator',
-        text='growth_index',
-        custom_data=['creator', 'platforms_str', 'index_str', 'start_str', 'latest_str', 'growth_str'],
-        title="Growth Index by Creator — 100 Means No Change"
-    )
-    fig_index.update_traces(
-        hovertemplate=(
-            "<b>%{customdata[0]}</b><br>"
-            "Platforms: %{customdata[1]}<br>"
-            f"Window: {window_label}<br>"
-            "Growth Index: <b>%{customdata[2]}</b><br>"
-            "Start → Latest: %{customdata[3]} → %{customdata[4]}<br>"
-            "Period Growth: %{customdata[5]}"
-            "<extra></extra>"
+    if index_df['growth_index'].dropna().empty:
+        st.info(
+            "📐 **Growth Index unavailable** — selected creators started at 0 followers in this window. "
+            "Widen the Date Window or record an earlier non-zero snapshot in **➕ Add Data**."
         )
-    )
-    fig_index.add_hline(
-        y=100,
-        line_dash="dash",
-        line_color="#94A3B8",
-        annotation_text="Baseline (100)"
-    )
-    apply_chart_theme(fig_index)
-    fig_index.update_layout(yaxis_title="Growth Index", xaxis_title="Creator")
-    st.plotly_chart(fig_index, use_container_width=True)
+    else:
+        fig_index = px.bar(
+            index_df,
+            x='creator',
+            y='growth_index',
+            color='creator',
+            text='growth_index',
+            custom_data=['creator', 'platforms_str', 'index_str', 'start_str', 'latest_str', 'growth_str'],
+            title="Growth Index by Creator — 100 Means No Change"
+        )
+        fig_index.update_traces(
+            hovertemplate=(
+                "<b>%{customdata[0]}</b><br>"
+                "Platforms: %{customdata[1]}<br>"
+                f"Window: {window_label}<br>"
+                "Growth Index: <b>%{customdata[2]}</b><br>"
+                "Start → Latest: %{customdata[3]} → %{customdata[4]}<br>"
+                "Period Growth: %{customdata[5]}"
+                "<extra></extra>"
+            )
+        )
+        fig_index.add_hline(
+            y=100,
+            line_dash="dash",
+            line_color="#94A3B8",
+            annotation_text="Baseline (100)"
+        )
+        apply_chart_theme(fig_index)
+        fig_index.update_layout(yaxis_title="Growth Index", xaxis_title="Creator")
+        st.plotly_chart(fig_index, use_container_width=True)
 
+    st.divider()
+    st.markdown("### 🏅 Account Leaderboards")
     # Highest-followers ranking: every account ordered by latest follower count
     st.markdown("#### 🏆 Highest-Followers Leaderboard")
     rank_df = acc_summary_df[['creator', 'platform', 'latest_followers']].sort_values(
@@ -1787,7 +2075,7 @@ with tab_comparison:
     # Done-when check: rank #1 must equal the highest count in the data
     ranking_ok = rank_df.loc[0, 'latest_followers'] == acc_summary_df['latest_followers'].max()
 
-    rank_df['Rank'] = rank_df['rank'].apply(lambda r: {1: "🥇", 2: "🥈", 3: "🥉"}.get(r, f"#{r}"))
+    rank_df['Rank'] = rank_df['rank'].apply(format_rank_badge)
     rank_df['Latest Followers'] = rank_df['latest_followers'].apply(lambda x: f"{int(x):,d}")
     rank_df = rank_df[['Rank', 'creator', 'platform', 'Latest Followers']]
     rank_df.columns = ['Rank', 'Creator', 'Platform', 'Latest Followers']
@@ -1814,7 +2102,7 @@ with tab_comparison:
     gain_order = list(zip(gain_df['creator'], gain_df['platform']))
     orders_differ = follower_order != gain_order
 
-    gain_df['Rank'] = gain_df['rank'].apply(lambda r: {1: "🥇", 2: "🥈", 3: "🥉"}.get(r, f"#{r}"))
+    gain_df['Rank'] = gain_df['rank'].apply(format_rank_badge)
     gain_df['Net Gain'] = gain_df['net_growth'].apply(lambda x: f"{int(x):+,d}")
     gain_df['Total Followers'] = gain_df['latest_followers'].apply(lambda x: f"{int(x):,d}")
     gain_df = gain_df[['Rank', 'creator', 'platform', 'Net Gain', 'Total Followers']]
@@ -1840,7 +2128,7 @@ with tab_comparison:
     pct_order = list(zip(pct_df['creator'], pct_df['platform']))
     pct_differs_from_gain = pct_order != gain_order
 
-    pct_df['Rank'] = pct_df['rank'].apply(lambda r: {1: "🥇", 2: "🥈", 3: "🥉"}.get(r, f"#{r}"))
+    pct_df['Rank'] = pct_df['rank'].apply(format_rank_badge)
     pct_df['Growth %'] = pct_df['growth_pct'].apply(lambda x: f"{x:+.1f}%")
     pct_df['Net Gain'] = pct_df['net_growth'].apply(lambda x: f"{int(x):+,d}")
     pct_df['Total Followers'] = pct_df['latest_followers'].apply(lambda x: f"{int(x):,d}")
@@ -1861,10 +2149,71 @@ with tab_comparison:
 
 
 # =========================================================
-# TAB 4: ACCOUNT DRILL-DOWN & DIAGNOSTICS
 # =========================================================
-with tab_explorer:
-    st.markdown("### 🔍 Single Account Deep-Dive & Inspection")
+# TAB 5: RAW DATA & SINGLE-ACCOUNT DEEP-DIVE
+# =========================================================
+with tab_raw:
+    st.markdown("### 🗂️ Raw Filtered Data")
+    st.caption(
+        f"Showing only rows matching your active sidebar filters: "
+        f"**{len(export_df):,}** rows · **{len(selected_creators)}** creator(s) · "
+        f"**{len(selected_platforms)}** platform(s) · {start_date} → {end_date}"
+    )
+
+    raw_search = st.text_input(
+        "Filter rows by keyword (creator, platform, username, or date)",
+        value="",
+        placeholder="e.g., Alice, YouTube, 2023-10",
+        key="raw_data_search"
+    ).strip().lower()
+
+    if raw_search:
+        raw_mask = export_df.astype(str).apply(
+            lambda col: col.str.lower().str.contains(raw_search, na=False, regex=False)
+        ).any(axis=1)
+        raw_view_df = export_df[raw_mask].reset_index(drop=True)
+    else:
+        raw_view_df = export_df
+
+    dl_c1, dl_c2 = st.columns(2)
+    with dl_c1:
+        st.download_button(
+            label=f"📥 Download Filtered CSV ({len(export_df):,} rows)",
+            data=filtered_csv_bytes,
+            file_name=export_filename,
+            mime="text/csv",
+            use_container_width=True,
+            key="raw_tab_download_filtered_csv"
+        )
+    with dl_c2:
+        st.download_button(
+            label=f"📊 Download Account Summary CSV ({len(acc_summary_df)} accounts)",
+            data=acc_summary_df.to_csv(index=False).encode('utf-8'),
+            file_name=f"followerscope_summary_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv",
+            mime="text/csv",
+            use_container_width=True,
+            key="raw_tab_download_summary_csv"
+        )
+
+    if raw_view_df.empty:
+        if raw_search:
+            st.info(
+                f"🔍 **No rows contain “{raw_search}”.** Clear the search box above to see all "
+                f"{len(export_df):,} filtered rows, or try a shorter keyword (part of a creator name, "
+                "platform, username, or YYYY-MM)."
+            )
+        else:
+            st.info(
+                "📭 **No rows match the sidebar filters.** Widen the date window or re-select "
+                "creators/platforms in the sidebar — see the banner at the top of the dashboard."
+            )
+    else:
+        st.dataframe(raw_view_df, hide_index=True, use_container_width=True)
+        if raw_search:
+            st.caption(f"Search matched **{len(raw_view_df):,}** of **{len(export_df):,}** filtered rows.")
+
+    st.markdown("---")
+    st.markdown("### 🔍 Single Account Deep-Dive")
     
     account_choices = [f"{row['creator']} • {row['platform']} (@{row['username']})" for _, row in acc_summary_df.iterrows()]
     
@@ -1938,52 +2287,56 @@ with tab_explorer:
         single_plot_df['prev_f'] = single_plot_df['followers'].shift(1)
         single_plot_df['followers_str'] = single_plot_df['followers'].apply(lambda x: f"{int(x):,d}")
         single_plot_df['change_str'] = single_plot_df.apply(
-            lambda r: (
-                f"{int(r['followers'] - r['prev_f']):+,d} "
-                f"({(r['followers'] - r['prev_f']) / r['prev_f'] * 100:+.2f}%)"
-                if pd.notna(r['prev_f']) and r['prev_f'] > 0
-                else (f"{int(r['followers'] - r['prev_f']):+,d}" if pd.notna(r['prev_f']) else "Window start")
-            ),
+            lambda r: format_change_str(r['followers'], r['prev_f']),
             axis=1
         )
         single_plot_df['following_str'] = single_plot_df['following'].apply(lambda x: f"{int(x):,d}")
         single_plot_df['posts_str'] = single_plot_df['posts'].apply(lambda x: f"{int(x):,d}")
 
-        fig_single = px.area(
-            single_plot_df,
-            x='date',
-            y='followers',
-            custom_data=['creator', 'platform', 'username', 'date_str', 'followers_str', 'change_str', 'following_str', 'posts_str'],
-            title=f"Follower Trajectory: {selected_row['creator']} on {selected_row['platform']} (@{selected_row['username']})",
-            color_discrete_sequence=[get_platform_color(selected_row['platform'])]
-        )
-        fig_single.update_traces(
-            hovertemplate=(
-                "<b>%{customdata[0]} · %{customdata[1]}</b> (@%{customdata[2]})<br>"
-                "Date: %{customdata[3]}<br>"
-                "Followers: <b>%{customdata[4]}</b><br>"
-                "Change: %{customdata[5]}<br>"
-                "Following: %{customdata[6]} · Posts: %{customdata[7]}"
-                "<extra></extra>"
+        if len(single_plot_df) < 2:
+            st.info(
+                "📈 **Not enough snapshots to plot a trajectory** — this account has only 1 snapshot in the active window. "
+                "Widen the Date Window in the sidebar or log another snapshot in **➕ Add Data**."
             )
-        )
-        apply_chart_theme(fig_single)
-        st.plotly_chart(fig_single, use_container_width=True)
+        else:
+            fig_single = px.area(
+                single_plot_df,
+                x='date',
+                y='followers',
+                custom_data=['creator', 'platform', 'username', 'date_str', 'followers_str', 'change_str', 'following_str', 'posts_str'],
+                title=f"Follower Trajectory: {selected_row['creator']} on {selected_row['platform']} (@{selected_row['username']})",
+                color_discrete_sequence=[get_platform_color(selected_row['platform'])]
+            )
+            fig_single.update_traces(
+                hovertemplate=(
+                    "<b>%{customdata[0]} · %{customdata[1]}</b> (@%{customdata[2]})<br>"
+                    "Date: %{customdata[3]}<br>"
+                    "Followers: <b>%{customdata[4]}</b><br>"
+                    "Change: %{customdata[5]}<br>"
+                    "Following: %{customdata[6]} · Posts: %{customdata[7]}"
+                    "<extra></extra>"
+                )
+            )
+            apply_chart_theme(fig_single)
+            st.plotly_chart(fig_single, use_container_width=True)
 
         # Granular Historical Snapshots Log
         st.markdown("#### Historical Records Log")
         display_single = single_df[['date', 'followers', 'following', 'posts']].copy()
-        display_single['date'] = display_single['date'].dt.strftime('%Y-%m-%d')
-        display_single['daily_change'] = display_single['followers'].diff().fillna(0).apply(lambda x: f"{int(x):+,d}")
+        display_single['date'] = display_single['date'].apply(fmt_date)
+        display_single['daily_change'] = display_single['followers'].diff().fillna(0).apply(fmt_delta)
+        display_single['followers'] = display_single['followers'].apply(fmt_count)
+        display_single['following'] = display_single['following'].apply(fmt_count)
+        display_single['posts'] = display_single['posts'].apply(fmt_count)
         display_single.columns = ['Date', 'Followers', 'Following', 'Posts Count', 'Daily Change']
         st.dataframe(display_single, hide_index=True, use_container_width=True)
 
 
 # =========================================================
-# TAB 5: DATA STUDIO & CSV MANAGEMENT
+# TAB 4: ADD DATA & MANAGEMENT
 # =========================================================
 with tab_studio:
-    st.markdown("### ⚙️ Data Studio & Management Center")
+    st.markdown("### ➕ Add Data & Manage Database")
     st.markdown("Add creators, connect social accounts, log follower snapshots, or import datasets via CSV.")
 
     st_col1, st_col2 = st.columns([1, 1])
@@ -1993,32 +2346,168 @@ with tab_studio:
         uploaded_file = st.file_uploader("Upload CSV File", type=["csv"], help="Expected columns: creator, platform, username, date, followers, [optional: following, posts]")
         
         if uploaded_file is not None:
+            file_name = getattr(uploaded_file, "name", "the uploaded file")
+            import_preview = None
             try:
-                import_preview = pd.read_csv(uploaded_file)
+                with st.spinner(f"Reading and validating {file_name}..."):
+                    import_preview = pd.read_csv(uploaded_file)
+            except pd.errors.EmptyDataError:
+                st.error(
+                    f"📄 **{file_name} is empty.** Add a header row plus at least one data row, "
+                    "save it as CSV, and upload it again."
+                )
+            except UnicodeDecodeError:
+                st.error(
+                    f"🔤 **{file_name} could not be read as UTF-8 text.** Re-save it from Excel or "
+                    "Google Sheets as a CSV (UTF-8) and upload it again."
+                )
+            except pd.errors.ParserError:
+                st.error(
+                    f"🧩 **{file_name} could not be parsed as CSV.** Check for unclosed quotation marks "
+                    "or extra commas inside unquoted cells, re-export it as CSV, and upload it again."
+                )
+            except Exception as e:
+                st.error(friendly_error(e, f"Reading {file_name}"))
+
+            if import_preview is not None and import_preview.empty:
+                st.error(
+                    f"📄 **{file_name} has a header but no data rows.** Add at least one snapshot row "
+                    "below the header and upload it again."
+                )
+                import_preview = None
+
+            if import_preview is not None:
                 st.markdown("**Preview Uploaded File:**")
                 st.dataframe(import_preview.head(3), use_container_width=True)
-                
+
                 required_cols = ['creator', 'platform', 'username', 'date', 'followers']
-                if all(col in import_preview.columns for col in required_cols):
-                    if st.button("🚀 Confirm & Import Records into Database", type="primary"):
-                        count = import_csv_data(import_preview)
-                        st.success(f"✅ Successfully imported {count} records!")
-                        st.rerun()
+                missing_cols = [c for c in required_cols if c not in import_preview.columns]
+                if missing_cols:
+                    st.error(
+                        f"❌ **Missing required column(s): {', '.join(missing_cols)}.** "
+                        f"Found in your file: {', '.join(str(c) for c in import_preview.columns)}."
+                    )
+                    st.code(
+                        "creator,platform,username,date,followers,following,posts\n"
+                        "Alice,Instagram,alice_instagram,2023-10-31,48250,610,320",
+                        language="csv",
+                    )
+                    st.caption(
+                        "Copy this header row into your file (keep `creator, platform, username, date, "
+                        "followers` at minimum), then upload it again."
+                    )
                 else:
-                    st.error(f"❌ Missing required columns. Must include: {', '.join(required_cols)}")
-            except Exception as e:
-                st.error(f"Error parsing CSV: {e}")
+                    # Validate rows up front so mistakes get an explanation instead of vanishing silently
+                    def _is_blank(col):
+                        values = import_preview[col]
+                        stripped = values.astype(str).str.strip()
+                        return values.isna() | stripped.eq("") | stripped.str.lower().eq("nan")
+
+                    blank_mask = (
+                        _is_blank("creator") | _is_blank("platform")
+                        | _is_blank("username") | _is_blank("date")
+                    )
+                    # Same parsing the dashboard applies after loading, so results match what will be shown
+                    parsed_dates = pd.to_datetime(import_preview["date"], errors="coerce")
+                    bad_date_mask = (~blank_mask) & parsed_dates.isna()
+
+                    MAX_IMPORT_COUNT = 1_000_000_000_000
+                    followers_num = pd.to_numeric(
+                        import_preview["followers"].astype(str).str.replace(",", "", regex=False).str.strip(),
+                        errors="coerce",
+                    )
+                    bad_followers_mask = (
+                        followers_num.isna()
+                        | (~np.isfinite(followers_num))
+                        | (followers_num < 0)
+                        | (followers_num > MAX_IMPORT_COUNT)
+                    )
+                    blank_user_mask = (
+                        import_preview["username"].astype(str).str.strip().str.lstrip("@").str.strip().eq("")
+                    )
+                    blank_mask = blank_mask | blank_user_mask
+
+                    valid_mask = ~(blank_mask | bad_date_mask | bad_followers_mask)
+                    skipped = int((~valid_mask).sum())
+
+                    # Detect duplicate (creator, platform, username, date) rows inside the uploaded file
+                    dup_count = 0
+                    if valid_mask.any():
+                        _valid_keys = pd.DataFrame({
+                            "c": import_preview.loc[valid_mask, "creator"].astype(str).str.strip().str.lower(),
+                            "p": import_preview.loc[valid_mask, "platform"].astype(str).str.strip().str.lower(),
+                            "u": import_preview.loc[valid_mask, "username"].astype(str).str.strip().str.lstrip("@").str.strip().str.lower(),
+                            "d": parsed_dates.loc[valid_mask].dt.strftime("%Y-%m-%d"),
+                        })
+                        dup_count = int(_valid_keys.duplicated(keep="last").sum())
+
+                    if skipped:
+                        reasons = []
+                        if blank_mask.any():
+                            reasons.append(f"{int(blank_mask.sum())} row(s) missing creator/platform/username/date")
+                        if bad_date_mask.any():
+                            reasons.append(
+                                f"{int(bad_date_mask.sum())} row(s) with unreadable dates "
+                                "(use YYYY-MM-DD, e.g. 2023-10-31)"
+                            )
+                        if bad_followers_mask.any():
+                            reasons.append(
+                                f"{int(bad_followers_mask.sum())} row(s) with invalid, negative, infinite, "
+                                f"or oversized (> {MAX_IMPORT_COUNT:,}) follower counts"
+                            )
+                        st.warning(
+                            f"⚠️ **{skipped:,} of {len(import_preview):,} row(s) will be skipped:** "
+                            + "; ".join(reasons) + "."
+                        )
+                        st.dataframe(import_preview.loc[~valid_mask].head(3), use_container_width=True)
+
+                    if dup_count > 0:
+                        st.info(
+                            f"🔁 **{dup_count:,} duplicate row(s)** share the same account and date inside this file — "
+                            "the last occurrence in the file will be kept."
+                        )
+
+                    if not valid_mask.any():
+                        st.error("❌ **No rows are importable.** Correct the problems listed above and upload the file again.")
+                    elif st.button("🚀 Confirm & Import Records into Database", type="primary"):
+                        to_import = import_preview.loc[valid_mask].copy()
+                        to_import["date"] = parsed_dates.loc[valid_mask].dt.strftime("%Y-%m-%d")
+                        to_import["followers"] = followers_num.loc[valid_mask].round().astype("int64")
+                        try:
+                            with st.spinner(f"Importing {len(to_import):,} records into SQLite database..."):
+                                count = import_csv_data(to_import)
+                        except Exception as e:
+                            st.error(friendly_error(e, "Importing the CSV"))
+                            st.info("Nothing was saved — fix the reported problem and press Import again.")
+                        else:
+                            notes = []
+                            if skipped:
+                                notes.append(f"{skipped:,} skipped")
+                            if dup_count:
+                                notes.append(f"{dup_count:,} duplicate(s) merged")
+                            extra_note = f" ({', '.join(notes)})" if notes else ""
+                            flash(f"✅ Processed {count:,} of {len(to_import):,} valid CSV records{extra_note}.")
+                            st.rerun()
 
         # Quick Seed Button
         st.markdown("---")
         st.markdown("#### ⚡ Quick Seed Sample Data")
         if st.button("Load Expanded Demo Dataset (Alice, Bob, Charlie, Diana, Evan, Fiona • 6 Platforms)"):
-            c = seed_sample_data(clear_first=True)
-            if c > 0:
-                st.success(f"Loaded {c:,} records from data/sample_data.csv!")
-                st.rerun()
+            try:
+                with st.spinner("Loading sample dataset into local database..."):
+                    c = seed_sample_data(clear_first=True)
+            except Exception as e:
+                st.error(friendly_error(e, "Loading the demo dataset"))
+                st.info("Fix the reported problem and press the button again, or upload your own CSV above.")
             else:
-                st.warning("Sample dataset not found or already loaded.")
+                if c > 0:
+                    flash(f"⚡ Loaded {c:,} records from data/sample_data.csv into the dashboard.")
+                    st.rerun()
+                else:
+                    st.warning(
+                        "No records were loaded: `data/sample_data.csv` is missing or has no data rows. "
+                        "Upload a CSV above or use the generator below."
+                    )
 
         # Synthetic Data Generator Studio
         st.markdown("---")
@@ -2056,26 +2545,51 @@ with tab_studio:
 
                 if submit_gen:
                     if not gen_creators or not gen_platforms:
-                        st.error("Please select at least one creator and one platform.")
+                        st.error(
+                            "🎯 **Pick at least one creator and one platform.** Use the two lists above to "
+                            "choose who to simulate, then press Generate & Seed again."
+                        )
                     else:
                         from generate_data import generate_dataset, save_to_csv
-                        with st.spinner("Generating synthetic audience trajectories..."):
-                            gen_df = generate_dataset(
-                                creators=gen_creators,
-                                platforms=gen_platforms,
-                                start_date=str(gen_start_date),
-                                days=gen_days,
-                                surge_prob=gen_surge_prob / 100.0,
-                                seed=int(gen_seed)
-                            )
-                            if gen_update_sample_csv:
-                                sample_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "sample_data.csv")
-                                save_to_csv(gen_df, sample_file)
+                        gen_label = (
+                            f"Generating {len(gen_creators)} creators × {len(gen_platforms)} platforms "
+                            f"over {gen_days} days…"
+                        )
+                        try:
+                            with st.status(gen_label, expanded=True) as gen_status:
+                                gen_df = generate_dataset(
+                                    creators=gen_creators,
+                                    platforms=gen_platforms,
+                                    start_date=str(gen_start_date),
+                                    days=gen_days,
+                                    surge_prob=gen_surge_prob / 100.0,
+                                    seed=int(gen_seed)
+                                )
+                                if gen_update_sample_csv:
+                                    gen_status.update(label="✍️ Writing data/sample_data.csv…", state="running")
+                                    sample_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "sample_data.csv")
+                                    save_to_csv(gen_df, sample_file)
 
-                            if gen_clear_db:
-                                clear_all_data()
-                            imported_count = import_csv_data(gen_df)
-                            st.success(f"✅ Generated and loaded {imported_count:,} snapshots across {len(gen_creators)} creators & {len(gen_platforms)} channels!")
+                                gen_status.update(label="🗄️ Seeding snapshots into SQLite…", state="running")
+                                if gen_clear_db:
+                                    clear_all_data()
+                                imported_count = import_csv_data(gen_df)
+                                gen_status.update(
+                                    label=f"✅ Done — {imported_count:,} snapshots loaded",
+                                    state="complete"
+                                )
+                        except Exception as e:
+                            st.error(friendly_error(e, "Generating the synthetic dataset"))
+                            st.info(
+                                "Fix the reported problem and press **Generate & Seed** again. "
+                                "If “Clear existing database records” was ticked, running it again "
+                                "will reload the dashboard with a fresh dataset."
+                            )
+                        else:
+                            flash(
+                                f"✅ Generated and loaded {imported_count:,} snapshots across "
+                                f"{len(gen_creators)} creators & {len(gen_platforms)} channels!"
+                            )
                             st.rerun()
 
         # Export active filtered view
@@ -2099,7 +2613,7 @@ with tab_studio:
         st.download_button(
             label=f"📊 Download Account Summary CSV ({len(summary_export_df)} accounts)",
             data=summary_csv_bytes,
-            file_name=f"summary_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv",
+            file_name=f"followerscope_summary_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv",
             mime="text/csv",
             use_container_width=True,
             key="studio_download_summary_csv"
@@ -2116,16 +2630,34 @@ with tab_studio:
                 new_c_name = st.text_input("Creator Name", placeholder="e.g., Sarah Jenkins")
                 if st.form_submit_button("Save Creator"):
                     if new_c_name.strip():
-                        if add_creator(new_c_name):
-                            st.success(f"Creator '{new_c_name}' added!")
-                            st.rerun()
+                        try:
+                            with st.spinner(f"Saving creator '{new_c_name.strip()}' to the local database..."):
+                                created = add_creator(new_c_name)
+                        except Exception as e:
+                            st.error(friendly_error(e, "Saving the creator"))
+                            st.info("Fix the reported problem and press Save Creator again.")
                         else:
-                            st.warning("Creator already exists.")
+                            if created:
+                                flash(
+                                    f"✅ Creator '{new_c_name.strip()}' added. Next: connect a social "
+                                    "account below, then record a snapshot — the creator appears in "
+                                    "charts once it has data."
+                                )
+                                st.rerun()
+                            else:
+                                st.warning(
+                                    f"**{new_c_name.strip()}** already exists — pick a different name, "
+                                    "or connect a social account to the existing creator below."
+                                )
                     else:
-                        st.error("Name cannot be empty.")
+                        st.error("✏️ **Creator name cannot be empty.** Type a name (for example `Sarah Jenkins`) and press Save Creator.")
 
         # 2. Add Social Account
-        all_db_creators = get_all_creators()
+        try:
+            all_db_creators = get_all_creators()
+        except Exception as e:
+            st.error(friendly_error(e, "Loading creators"))
+            all_db_creators = []
         with st.expander("➕ Connect Social Account", expanded=False):
             if all_db_creators:
                 with st.form("manual_add_account", clear_on_submit=True):
@@ -2133,39 +2665,78 @@ with tab_studio:
                     new_plat = st.selectbox("Platform", ["Instagram", "Twitter", "YouTube", "TikTok", "LinkedIn", "Other"])
                     new_user = st.text_input("Handle / Username (without @)", placeholder="e.g., sarah_official")
                     if st.form_submit_button("Save Account"):
-                        if new_user.strip():
-                            res = add_account(chosen_c, new_plat, new_user.strip())
-                            if res == "duplicate":
-                                st.warning("Account already exists.")
-                            elif res:
-                                st.success("Account connected!")
-                                st.rerun()
+                        clean_user = (new_user or "").strip().lstrip("@").strip()
+                        if clean_user:
+                            try:
+                                with st.spinner(f"Connecting @{clean_user} on {new_plat}..."):
+                                    res = add_account(chosen_c, new_plat, clean_user)
+                            except Exception as e:
+                                st.error(friendly_error(e, "Saving the account"))
+                                st.info("Fix the reported problem and press Save Account again.")
                             else:
-                                st.error("Failed to connect account.")
+                                if res == "duplicate":
+                                    st.warning(
+                                        f"**@{clean_user}** is already connected to {chosen_c} on {new_plat} "
+                                        "— use a different handle or platform."
+                                    )
+                                elif res:
+                                    flash(
+                                        f"✅ Account connected: {chosen_c} • {new_plat} (@{clean_user}). "
+                                        "Next: record a snapshot below so it shows up in the dashboard."
+                                    )
+                                    st.rerun()
+                                else:
+                                    st.error(
+                                        f"❌ Could not connect the account: **{chosen_c}** was not found in the "
+                                        "database. Refresh the page (it may have been removed) and try again."
+                                    )
                         else:
-                            st.error("Username cannot be empty.")
+                            st.error("✏️ **Username cannot be empty.** Type a handle without the @ (for example `sarah_official`).")
             else:
-                st.info("Add a creator first.")
+                st.info("Add a creator first — use **Add New Creator** above, then come back here.")
 
         # 3. Record Snapshot
-        all_db_accounts = get_all_accounts()
+        try:
+            all_db_accounts = get_all_accounts()
+        except Exception as e:
+            st.error(friendly_error(e, "Loading accounts"))
+            all_db_accounts = []
         with st.expander("➕ Log Follower Snapshot", expanded=True):
             if all_db_accounts:
                 acc_labels = [f"{a[1]} • {a[2]} (@{a[3]})" for a in all_db_accounts]
                 with st.form("manual_add_snapshot", clear_on_submit=True):
                     chosen_acc_idx = st.selectbox("Select Account", range(len(acc_labels)), format_func=lambda i: acc_labels[i])
                     snap_date = st.date_input("Date", value=datetime.now().date())
-                    snap_followers = st.number_input("Followers Count", min_value=0, step=100)
-                    snap_following = st.number_input("Following Count (Optional)", min_value=0, step=10, value=0)
-                    snap_posts = st.number_input("Total Posts (Optional)", min_value=0, step=1, value=0)
+                    snap_followers = st.number_input("Followers Count", min_value=0, max_value=1_000_000_000_000, step=100)
+                    snap_following = st.number_input("Following Count (Optional)", min_value=0, max_value=1_000_000_000_000, step=10, value=0)
+                    snap_posts = st.number_input("Total Posts (Optional)", min_value=0, max_value=1_000_000_000_000, step=1, value=0)
                     
                     if st.form_submit_button("Save Snapshot"):
-                        target_acc_id = all_db_accounts[chosen_acc_idx][0]
-                        if add_snapshot(target_acc_id, str(snap_date), snap_followers, snap_following, snap_posts):
-                            st.success(f"Snapshot recorded for {acc_labels[chosen_acc_idx]}!")
-                            st.rerun()
+                        if snap_date > datetime.now().date():
+                            st.error(
+                                f"🗓️ **{fmt_date(snap_date)} is in the future.** Snapshots must be today or an "
+                                "earlier date — pick a past date and press Save Snapshot again."
+                            )
                         else:
-                            st.error("Failed to save snapshot.")
+                            target_acc_id = all_db_accounts[chosen_acc_idx][0]
+                            try:
+                                with st.spinner(f"Recording snapshot for {acc_labels[chosen_acc_idx]}..."):
+                                    saved = add_snapshot(target_acc_id, str(snap_date), snap_followers, snap_following, snap_posts)
+                            except Exception as e:
+                                st.error(friendly_error(e, "Saving the snapshot"))
+                                st.info("Fix the reported problem and press Save Snapshot again.")
+                            else:
+                                if saved:
+                                    flash(
+                                        f"✅ Snapshot saved for {acc_labels[chosen_acc_idx]} — "
+                                        f"{fmt_count(snap_followers)} followers on {fmt_date(snap_date)}."
+                                    )
+                                    st.rerun()
+                                else:
+                                    st.error(
+                                        "❌ The snapshot could not be saved. Refresh the page and try again — "
+                                        "if it keeps failing, the database may need a reset below."
+                                    )
             else:
                 st.info("Add an account first before recording snapshots.")
 
@@ -2173,6 +2744,70 @@ with tab_studio:
         with st.expander("⚠️ Database Maintenance & Reset"):
             st.warning("Clear all database records to start fresh.")
             if st.button("🚨 Reset / Clear All Database Records"):
-                clear_all_data()
-                st.success("Database cleared!")
-                st.rerun()
+                try:
+                    with st.spinner("Clearing all database records..."):
+                        clear_all_data()
+                except Exception as e:
+                    st.error(friendly_error(e, "Clearing the database"))
+                    st.info("No records were deleted. Fix the reported problem and press Reset again.")
+                else:
+                    flash("🗑️ All database records cleared. The dashboard is now empty — seed demo data below.")
+                    st.rerun()
+
+
+# =========================================================
+# TAB 6: ABOUT & METHODOLOGY
+# =========================================================
+with tab_about:
+    st.markdown("### ℹ️ About FollowerScope")
+    st.markdown(
+        "**FollowerScope** helps creators and social media teams track follower growth across multiple platforms in one place, "
+        "making it easy to spot which channels are accelerating, compare creators fairly, and catch momentum shifts without wrestling with spreadsheets."
+    )
+
+    st.markdown("#### 🧭 Where to Click (Tab Guide)")
+    nav_guide_df = pd.DataFrame([
+        {"Tab": "📊 Overview", "Best For": "Big-picture audience footprint, platform share donut, cumulative expansion, and platform scorecard."},
+        {"Tab": "📈 Growth", "Best For": "Day-over-day change, 7-day rolling trend, milestone forecast, top surge days, and 7d / 30d account tables."},
+        {"Tab": "⚔️ Compare Creators", "Best For": "Head-to-head creator bars, Creator × Platform heatmap, Growth Index, and 3 separate leaderboards."},
+        {"Tab": "➕ Add Data", "Best For": "Importing CSV files, seeding/generating demo data, adding creators/accounts/snapshots, or resetting the DB."},
+        {"Tab": "🗂️ Raw Data", "Best For": "Searching every filtered row, downloading CSV exports, and inspecting one account in detail."},
+        {"Tab": "ℹ️ About", "Best For": "Metric formulas, data-source honesty notice, and database summary."},
+    ])
+    st.dataframe(nav_guide_df, hide_index=True, use_container_width=True)
+
+    st.markdown("#### 📐 How Metrics Are Calculated")
+    metrics_guide_df = pd.DataFrame([
+        {"Metric": "Net Growth", "Formula / Definition": "Latest Followers − Start Followers (within active date window)"},
+        {"Metric": "Growth %", "Formula / Definition": "(Latest − Start) ÷ Start × 100 (0.0% if Start is 0)"},
+        {"Metric": "Growth Index", "Formula / Definition": "Latest ÷ Start × 100 (100 means no change)"},
+        {"Metric": "7-Day Growth", "Formula / Definition": "Latest vs closest prior snapshot to (Latest Date − 7 days); equidistant ties pick the earlier date"},
+        {"Metric": "30-Day Growth", "Formula / Definition": "Latest vs closest prior snapshot 20–45 days earlier (hidden if no qualifying snapshot exists)"},
+        {"Metric": "Daily Velocity", "Formula / Definition": "Net Growth ÷ max(1, days in window)"},
+        {"Metric": "F/F Ratio", "Formula / Definition": "Latest Followers ÷ Latest Following (when Following > 0)"},
+        {"Metric": "Followers / Post", "Formula / Definition": "Latest Followers ÷ Latest Posts (when Posts > 0)"},
+        {"Metric": "Rule-Based Insights", "Formula / Definition": "Deterministic sentences generated directly from the computed tables above (no LLM used)"},
+    ])
+    st.dataframe(metrics_guide_df, hide_index=True, use_container_width=True)
+
+    st.markdown("#### ⚠️ Data Source Status")
+    if data_source_mode in ("sample", "mixed"):
+        st.warning(data_source_banner)
+    else:
+        st.info(data_source_banner)
+
+    st.markdown("#### 🗄️ Current Database Snapshot")
+    ab_c1, ab_c2, ab_c3, ab_c4 = st.columns(4)
+    with ab_c1:
+        st.metric("Creators in DB", f"{raw_df['creator'].nunique()}")
+    with ab_c2:
+        st.metric("Accounts in DB", f"{raw_df.groupby(['creator', 'platform', 'username']).ngroups}")
+    with ab_c3:
+        st.metric("Total Snapshots", f"{len(raw_df):,d}")
+    with ab_c4:
+        st.metric("Full Date Span", f"{fmt_date(raw_df['date'].min())} → {fmt_date(raw_df['date'].max())}")
+
+    st.caption(
+        "Built with Python · Streamlit · Plotly · Pandas · NumPy · SQLite · "
+        "Data stays 100% local in `followers_data.db`."
+    )
