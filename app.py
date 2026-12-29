@@ -292,6 +292,12 @@ def fmt_date(val):
         return "N/A"
     return pd.to_datetime(val).strftime(DATE_FMT_UI)
 
+def safe_pct(numerator, denominator):
+    """Return numerator / denominator * 100.0, or 0.0 when denominator is zero/NaN."""
+    if pd.isna(denominator) or float(denominator) <= 0:
+        return 0.0
+    return float(numerator) / float(denominator) * 100.0
+
 def format_change_str(current, previous, fallback="Window start"):
     """Format period-over-period change consistently (e.g., '+1,250 (+3.4%)')."""
     if pd.isna(previous):
@@ -899,11 +905,14 @@ with st.sidebar:
         </div>
     """, unsafe_allow_html=True)
 
-    _sb_badge_bg = "rgba(245, 158, 11, 0.16)" if data_source_mode in ("sample", "mixed") else "rgba(99, 102, 241, 0.16)"
-    _sb_badge_fg = "#FCD34D" if data_source_mode in ("sample", "mixed") else "#A5B4FC"
-    _sb_badge_bd = "rgba(245, 158, 11, 0.45)" if data_source_mode in ("sample", "mixed") else "rgba(99, 102, 241, 0.35)"
+    # Single badge style source reused by both the sidebar and page header
+    data_source_badge_style = (
+        "background: rgba(245, 158, 11, 0.16); color: #FCD34D; border: 1px solid rgba(245, 158, 11, 0.45);"
+        if data_source_mode in ("sample", "mixed")
+        else "background: rgba(99, 102, 241, 0.16); color: #A5B4FC; border: 1px solid rgba(99, 102, 241, 0.35);"
+    )
     st.markdown(
-        f'<div style="background:{_sb_badge_bg}; color:{_sb_badge_fg}; border:1px solid {_sb_badge_bd}; '
+        f'<div style="{data_source_badge_style} '
         f'border-radius:8px; padding:6px 10px; font-size:0.72rem; font-weight:700; letter-spacing:0.05em; '
         f'text-align:center; margin-bottom:14px;">{html.escape(data_source_badge)}</div>',
         unsafe_allow_html=True
@@ -1152,7 +1161,9 @@ missing_30d_count = summary_30d["missing_count"]
 total_current_followers = acc_summary_df['latest_followers'].sum()
 total_start_followers = acc_summary_df['start_followers'].sum()
 total_net_growth = total_current_followers - total_start_followers
-overall_growth_pct = (total_net_growth / total_start_followers * 100) if total_start_followers > 0 else 0.0
+overall_growth_pct = safe_pct(total_net_growth, total_start_followers)
+summary_csv_bytes = acc_summary_df.to_csv(index=False).encode('utf-8')
+summary_export_filename = f"followerscope_summary_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv"
 
 total_days_selected = max(1, (end_date - start_date).days)
 overall_daily_velocity = total_net_growth / total_days_selected
@@ -1163,7 +1174,7 @@ platform_agg = acc_summary_df.groupby('platform').agg(
     net_growth=('net_growth', 'sum'),
     start_followers=('start_followers', 'sum')
 ).reset_index()
-platform_agg['growth_pct'] = (platform_agg['net_growth'] / platform_agg['start_followers'] * 100).replace([np.inf, -np.inf], 0).fillna(0)
+platform_agg['growth_pct'] = platform_agg.apply(lambda r: safe_pct(r['net_growth'], r['start_followers']), axis=1)
 
 top_platform_row = platform_agg.loc[platform_agg['current_followers'].idxmax()]
 fastest_growing_row = platform_agg.loc[platform_agg['growth_pct'].idxmax()]
@@ -1204,21 +1215,16 @@ with header_col1:
                 FollowerScope
             </h1>
             <p style="margin: 4px 0 0 0; color: #94A3B8; font-size: 0.98rem;">
-                Social audience analytics & growth tracking for <span style="color: #A5B4FC; font-weight: 600;">{creator_display_str}</span> 
+                Social audience analytics & growth tracking for <span style="color: #A5B4FC; font-weight: 600;">{html.escape(creator_display_str)}</span> 
                 across <span style="color: #A5B4FC; font-weight: 600;">{len(selected_platforms)} social channels</span>.
             </p>
         </div>
     """, unsafe_allow_html=True)
 
 with header_col2:
-    _hdr_badge_style = (
-        "background: rgba(245, 158, 11, 0.16); color: #FCD34D; border: 1px solid rgba(245, 158, 11, 0.45);"
-        if data_source_mode in ("sample", "mixed")
-        else ""
-    )
     st.markdown(
         f'<div class="hdr-badges">'
-        f'<span class="badge-pill" style="{_hdr_badge_style}">{html.escape(data_source_badge)}</span><br/>'
+        f'<span class="badge-pill" style="{data_source_badge_style}">{html.escape(data_source_badge)}</span><br/>'
         f'<span class="badge-pill" style="margin-top:6px;">📅 {fmt_date(start_date)} → {fmt_date(end_date)}</span>'
         f'<div style="color: #64748B; font-size: 0.78rem; margin-top: 6px;">Window: {total_days_selected} Days · Local SQLite</div>'
         f'</div>',
@@ -1620,7 +1626,7 @@ with tab_trends:
     )
     dod_df['total_str'] = dod_df['followers'].apply(lambda x: f"{int(x):,d}")
     dod_df['avg_str'] = dod_df['7d_rolling_avg'].apply(lambda x: f"{float(x):+,.1f} / day")
-    dod_scope = ", ".join(selected_creators) if len(selected_creators) <= 3 else f"{len(selected_creators)} creators"
+    dod_scope = html.escape(", ".join(selected_creators) if len(selected_creators) <= 3 else f"{len(selected_creators)} creators")
 
     if len(dod_df) < 2:
         st.info(
@@ -2213,8 +2219,8 @@ with tab_raw:
     with dl_c2:
         st.download_button(
             label=f"📊 Download Account Summary CSV ({len(acc_summary_df)} accounts)",
-            data=acc_summary_df.to_csv(index=False).encode('utf-8'),
-            file_name=f"followerscope_summary_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv",
+            data=summary_csv_bytes,
+            file_name=summary_export_filename,
             mime="text/csv",
             use_container_width=True,
             key="raw_tab_download_summary_csv"
@@ -2433,26 +2439,36 @@ with tab_studio:
                         | _is_blank("username") | _is_blank("date")
                     )
                     # Same parsing the dashboard applies after loading, so results match what will be shown
+                    raw_date_strs = import_preview["date"].astype(str).str.strip()
                     parsed_dates = pd.to_datetime(import_preview["date"], errors="coerce")
                     bad_date_mask = (~blank_mask) & parsed_dates.isna()
+                    future_date_mask = (~blank_mask) & parsed_dates.notna() & (parsed_dates.dt.date > datetime.now().date())
+                    non_iso_date_mask = (~blank_mask) & parsed_dates.notna() & (~raw_date_strs.str.match(r"^\d{4}-\d{2}-\d{2}$"))
 
                     MAX_IMPORT_COUNT = 1_000_000_000_000
-                    followers_num = pd.to_numeric(
-                        import_preview["followers"].astype(str).str.replace(",", "", regex=False).str.strip(),
-                        errors="coerce",
-                    )
-                    bad_followers_mask = (
-                        followers_num.isna()
-                        | (~np.isfinite(followers_num))
-                        | (followers_num < 0)
-                        | (followers_num > MAX_IMPORT_COUNT)
-                    )
+                    def _bad_count_mask(col_name):
+                        vals = pd.to_numeric(
+                            import_preview[col_name].astype(str).str.replace(",", "", regex=False).str.strip(),
+                            errors="coerce",
+                        )
+                        return vals, (vals.isna() | (~np.isfinite(vals)) | (vals < 0) | (vals > MAX_IMPORT_COUNT))
+
+                    followers_num, bad_followers_mask = _bad_count_mask("followers")
+                    opt_bad_notes = []
+                    for opt_col in ("following", "posts"):
+                        if opt_col in import_preview.columns:
+                            opt_nonblank = ~_is_blank(opt_col)
+                            _, opt_bad = _bad_count_mask(opt_col)
+                            opt_bad_count = int((opt_nonblank & opt_bad).sum())
+                            if opt_bad_count:
+                                opt_bad_notes.append(f"{opt_bad_count} invalid `{opt_col}` value(s) will default to 0")
+
                     blank_user_mask = (
                         import_preview["username"].astype(str).str.strip().str.lstrip("@").str.strip().eq("")
                     )
                     blank_mask = blank_mask | blank_user_mask
 
-                    valid_mask = ~(blank_mask | bad_date_mask | bad_followers_mask)
+                    valid_mask = ~(blank_mask | bad_date_mask | future_date_mask | bad_followers_mask)
                     skipped = int((~valid_mask).sum())
 
                     # Detect duplicate (creator, platform, username, date) rows inside the uploaded file
@@ -2475,6 +2491,8 @@ with tab_studio:
                                 f"{int(bad_date_mask.sum())} row(s) with unreadable dates "
                                 "(use YYYY-MM-DD, e.g. 2023-10-31)"
                             )
+                        if future_date_mask.any():
+                            reasons.append(f"{int(future_date_mask.sum())} row(s) with future dates")
                         if bad_followers_mask.any():
                             reasons.append(
                                 f"{int(bad_followers_mask.sum())} row(s) with invalid, negative, infinite, "
@@ -2485,6 +2503,15 @@ with tab_studio:
                             + "; ".join(reasons) + "."
                         )
                         st.dataframe(import_preview.loc[~valid_mask].head(3), use_container_width=True)
+
+                    if opt_bad_notes:
+                        st.info("ℹ️ Optional column cleanup: " + "; ".join(opt_bad_notes) + ".")
+
+                    if non_iso_date_mask.any():
+                        st.info(
+                            f"🗓️ **{int(non_iso_date_mask.sum())} row(s)** use non-ISO date formatting — "
+                            "they will be converted to `YYYY-MM-DD`. Use ISO dates to avoid DD/MM vs MM/DD ambiguity."
+                        )
 
                     if dup_count > 0:
                         st.info(
@@ -2633,12 +2660,10 @@ with tab_studio:
             use_container_width=True,
             key="studio_download_filtered_csv"
         )
-        summary_export_df = acc_summary_df.copy()
-        summary_csv_bytes = summary_export_df.to_csv(index=False).encode('utf-8')
         st.download_button(
-            label=f"📊 Download Account Summary CSV ({len(summary_export_df)} accounts)",
+            label=f"📊 Download Account Summary CSV ({len(acc_summary_df)} accounts)",
             data=summary_csv_bytes,
-            file_name=f"followerscope_summary_{start_date}_to_{end_date}_{_c_tag}_{_p_tag}.csv",
+            file_name=summary_export_filename,
             mime="text/csv",
             use_container_width=True,
             key="studio_download_summary_csv"

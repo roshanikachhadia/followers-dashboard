@@ -2,6 +2,8 @@
 
 An interactive, executive-grade social media follower and audience intelligence dashboard built with **Streamlit**, **Plotly**, and **SQLite**.
 
+🔗 **Live Demo:** [followers-dashboard-ewuf4g9mjso44b47wwvlct.streamlit.app](https://followers-dashboard-ewuf4g9mjso44b47wwvlct.streamlit.app) *(hosted on Streamlit Community Cloud — local SQLite storage resets on sleep/redeploy, so click **Load Expanded Demo Dataset** if the welcome screen appears).*
+
 > [!NOTE]
 > **Sample / Synthetic Data Notice:** This repository ships with **synthetic demo data** (`data/sample_data.csv` and `generate_data.py`). It is **not connected to live social media APIs**. Whenever built-in sample/synthetic accounts are loaded in the database, the dashboard explicitly labels them with a **🧪 SAMPLE / SYNTHETIC DATA** banner and badge. To analyze your own accounts, import a CSV or enter snapshots manually in **➕ Add Data**.
 

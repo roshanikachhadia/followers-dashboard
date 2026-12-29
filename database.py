@@ -6,6 +6,14 @@ import os
 
 DB_NAME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "followers_data.db")
 MAX_COUNT = 1_000_000_000_000  # 1 trillion — prevents SQLite 64-bit INTEGER overflow
+MAX_NAME_LEN = 100
+
+
+def _clean_text(value):
+    """Strip surrounding whitespace and collapse control characters (newlines/tabs)."""
+    if value is None or pd.isna(value):
+        return ""
+    return " ".join(str(value).split())
 
 
 def _parse_clean_int(value, allow_none=False):
@@ -77,87 +85,88 @@ def get_connection():
 def create_tables():
     """Initialize database tables and run automatic migrations if needed."""
     conn = get_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS creators (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE
-        )
-    ''')
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS accounts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            creator_id INTEGER,
-            platform TEXT NOT NULL,
-            username TEXT NOT NULL,
-            FOREIGN KEY (creator_id) REFERENCES creators(id) ON DELETE CASCADE,
-            UNIQUE(creator_id, platform, username)
-        )
-    ''')
-    
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS follower_snapshots (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            account_id INTEGER,
-            date TEXT NOT NULL,
-            followers INTEGER NOT NULL,
-            following INTEGER DEFAULT 0,
-            posts INTEGER DEFAULT 0,
-            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-            UNIQUE(account_id, date)
-        )
-    ''')
-    conn.commit()
-
-    # Backfill columns added after the initial schema shipped.
-    cursor.execute("PRAGMA table_info(follower_snapshots)")
-    existing_cols = [row[1] for row in cursor.fetchall()]
-    
-    if "following" not in existing_cols:
-        try:
-            cursor.execute("ALTER TABLE follower_snapshots ADD COLUMN following INTEGER DEFAULT 0")
-            conn.commit()
-        except sqlite3.OperationalError:
-            pass
-
-    if "posts" not in existing_cols:
-        try:
-            cursor.execute("ALTER TABLE follower_snapshots ADD COLUMN posts INTEGER DEFAULT 0")
-            conn.commit()
-        except sqlite3.OperationalError:
-            pass
-
-    # Legacy DBs lack UNIQUE(account_id, date), which ON CONFLICT upserts require; deduplicate before indexing.
     try:
+        cursor = conn.cursor()
+        
         cursor.execute('''
-            DELETE FROM follower_snapshots 
-            WHERE id NOT IN (
-                SELECT MAX(id) FROM follower_snapshots GROUP BY account_id, date
+            CREATE TABLE IF NOT EXISTS creators (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE
             )
         ''')
+        
         cursor.execute('''
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_account_date 
-            ON follower_snapshots(account_id, date)
+            CREATE TABLE IF NOT EXISTS accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                creator_id INTEGER,
+                platform TEXT NOT NULL,
+                username TEXT NOT NULL,
+                FOREIGN KEY (creator_id) REFERENCES creators(id) ON DELETE CASCADE,
+                UNIQUE(creator_id, platform, username)
+            )
         ''')
+        
         cursor.execute('''
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_creator_platform_user 
-            ON accounts(creator_id, platform, username)
+            CREATE TABLE IF NOT EXISTS follower_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER,
+                date TEXT NOT NULL,
+                followers INTEGER NOT NULL,
+                following INTEGER DEFAULT 0,
+                posts INTEGER DEFAULT 0,
+                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                UNIQUE(account_id, date)
+            )
         ''')
         conn.commit()
-    except Exception:
-        pass
-            
-    conn.close()
+
+        # Backfill columns added after the initial schema shipped.
+        cursor.execute("PRAGMA table_info(follower_snapshots)")
+        existing_cols = [row[1] for row in cursor.fetchall()]
+        
+        if "following" not in existing_cols:
+            try:
+                cursor.execute("ALTER TABLE follower_snapshots ADD COLUMN following INTEGER DEFAULT 0")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass
+
+        if "posts" not in existing_cols:
+            try:
+                cursor.execute("ALTER TABLE follower_snapshots ADD COLUMN posts INTEGER DEFAULT 0")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass
+
+        # Legacy DBs lack UNIQUE(account_id, date), which ON CONFLICT upserts require; deduplicate before indexing.
+        try:
+            cursor.execute('''
+                DELETE FROM follower_snapshots 
+                WHERE id NOT IN (
+                    SELECT MAX(id) FROM follower_snapshots GROUP BY account_id, date
+                )
+            ''')
+            cursor.execute('''
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_account_date 
+                ON follower_snapshots(account_id, date)
+            ''')
+            cursor.execute('''
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_creator_platform_user 
+                ON accounts(creator_id, platform, username)
+            ''')
+            conn.commit()
+        except sqlite3.Error:
+            logger.warning("FollowerScope: could not ensure unique indexes during migration", exc_info=True)
+    finally:
+        conn.close()
 
 # --- CREATOR FUNCTIONS ---
 
 @_guard("Saving the creator")
 def add_creator(name):
     """Add a new creator to the database (case-insensitive duplicate check)."""
-    name = (name or "").strip()
-    if not name:
+    name = _clean_text(name)
+    if not name or len(name) > MAX_NAME_LEN:
         return False
     conn = get_connection()
     try:
@@ -177,44 +186,46 @@ def add_creator(name):
 def get_all_creators():
     """Retrieve all creator names sorted alphabetically."""
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT name FROM creators ORDER BY name")
-    creators = [row[0] for row in cursor.fetchall()]
-    conn.close()
-    return creators
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM creators ORDER BY name")
+        return [row[0] for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
 @_guard("Deleting the creator")
 def delete_creator(name):
-    """Delete a creator and their associated accounts and snapshots."""
+    """Delete a creator and their associated accounts and snapshots (case-insensitive)."""
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id FROM creators WHERE name = ?", (name,))
-    creator = cursor.fetchone()
-    if not creator:
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM creators WHERE LOWER(name) = LOWER(?)", (_clean_text(name),))
+        creator = cursor.fetchone()
+        if not creator:
+            return False
+        creator_id = creator[0]
+        
+        # Delete children explicitly because SQLite disables ON DELETE CASCADE unless PRAGMA foreign_keys = ON.
+        cursor.execute('''
+            DELETE FROM follower_snapshots 
+            WHERE account_id IN (SELECT id FROM accounts WHERE creator_id = ?)
+        ''', (creator_id,))
+        cursor.execute("DELETE FROM accounts WHERE creator_id = ?", (creator_id,))
+        cursor.execute("DELETE FROM creators WHERE id = ?", (creator_id,))
+        
+        conn.commit()
+        return True
+    finally:
         conn.close()
-        return False
-    creator_id = creator[0]
-    
-    # Delete children explicitly because SQLite disables ON DELETE CASCADE unless PRAGMA foreign_keys = ON.
-    cursor.execute('''
-        DELETE FROM follower_snapshots 
-        WHERE account_id IN (SELECT id FROM accounts WHERE creator_id = ?)
-    ''', (creator_id,))
-    cursor.execute("DELETE FROM accounts WHERE creator_id = ?", (creator_id,))
-    cursor.execute("DELETE FROM creators WHERE id = ?", (creator_id,))
-    
-    conn.commit()
-    conn.close()
-    return True
 
 # --- ACCOUNT FUNCTIONS ---
 
 @_guard("Saving the social account")
 def add_account(creator_name, platform, username):
     """Add an account for a given creator (strips leading @, case-insensitive duplicate check)."""
-    platform = (platform or "").strip()
-    username = (username or "").strip().lstrip("@").strip()
-    if not platform or not username:
+    platform = _clean_text(platform)
+    username = _clean_text(username).lstrip("@").strip()
+    if not platform or not username or len(platform) > MAX_NAME_LEN or len(username) > MAX_NAME_LEN:
         return False
     conn = get_connection()
     try:
@@ -320,24 +331,25 @@ def delete_snapshot(snapshot_id):
 def load_data_from_db():
     """Load all snapshot records as a pandas DataFrame."""
     conn = get_connection()
-    query = '''
-        SELECT 
-            follower_snapshots.id AS snapshot_id,
-            creators.name AS creator, 
-            accounts.platform AS platform, 
-            accounts.username AS username, 
-            follower_snapshots.date AS date, 
-            follower_snapshots.followers AS followers,
-            COALESCE(follower_snapshots.following, 0) AS following,
-            COALESCE(follower_snapshots.posts, 0) AS posts
-        FROM follower_snapshots
-        JOIN accounts ON follower_snapshots.account_id = accounts.id
-        JOIN creators ON accounts.creator_id = creators.id
-        ORDER BY follower_snapshots.date ASC
-    '''
-    df = pd.read_sql_query(query, conn)
-    conn.close()
-    return df
+    try:
+        query = '''
+            SELECT 
+                follower_snapshots.id AS snapshot_id,
+                creators.name AS creator, 
+                accounts.platform AS platform, 
+                accounts.username AS username, 
+                follower_snapshots.date AS date, 
+                follower_snapshots.followers AS followers,
+                COALESCE(follower_snapshots.following, 0) AS following,
+                COALESCE(follower_snapshots.posts, 0) AS posts
+            FROM follower_snapshots
+            JOIN accounts ON follower_snapshots.account_id = accounts.id
+            JOIN creators ON accounts.creator_id = creators.id
+            ORDER BY follower_snapshots.date ASC
+        '''
+        return pd.read_sql_query(query, conn)
+    finally:
+        conn.close()
 
 @_guard("Importing records")
 def import_csv_data(df):
@@ -362,10 +374,10 @@ def import_csv_data(df):
         for _, row in df.iterrows():
             if pd.isna(row['creator']) or pd.isna(row['platform']) or pd.isna(row['username']) or pd.isna(row['date']):
                 continue
-            creator_name = str(row['creator']).strip()
-            platform = str(row['platform']).strip()
-            username = str(row['username']).strip().lstrip("@").strip()
-            date = str(row['date']).strip()
+            creator_name = _clean_text(row['creator'])[:MAX_NAME_LEN]
+            platform = _clean_text(row['platform'])[:MAX_NAME_LEN]
+            username = _clean_text(row['username']).lstrip("@").strip()[:MAX_NAME_LEN]
+            date = _clean_text(row['date'])
             if not creator_name or not platform or not username or not date:
                 continue
             try:
@@ -450,6 +462,9 @@ def seed_sample_data(clear_first=False):
         df = generate_dataset()
         save_to_csv(df, sample_path)
 
+    required_cols = {'creator', 'platform', 'username', 'date', 'followers'}
+    if df.empty or not required_cols.issubset(df.columns):
+        return 0
     if clear_first:
         clear_all_data()
     return import_csv_data(df)
@@ -460,6 +475,8 @@ def generate_and_seed_data(**kwargs):
     from generate_data import generate_dataset
     clear_first = kwargs.pop('clear_first', True)
     df = generate_dataset(**kwargs)
+    if df.empty:
+        return 0, df
     if clear_first:
         clear_all_data()
     count = import_csv_data(df)
@@ -469,10 +486,12 @@ def generate_and_seed_data(**kwargs):
 def clear_all_data():
     """Clear all records from database (fresh start)."""
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM follower_snapshots")
-    cursor.execute("DELETE FROM accounts")
-    cursor.execute("DELETE FROM creators")
-    conn.commit()
-    conn.close()
-    return True
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM follower_snapshots")
+        cursor.execute("DELETE FROM accounts")
+        cursor.execute("DELETE FROM creators")
+        conn.commit()
+        return True
+    finally:
+        conn.close()
