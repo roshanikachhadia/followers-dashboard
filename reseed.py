@@ -40,6 +40,15 @@ def main():
             print(f"Reading sample data from {csv_path}...")
             df = pd.read_csv(csv_path)
 
+    required_cols = {"creator", "platform", "username", "date", "followers"}
+    missing_cols = sorted(required_cols - set(df.columns))
+    if df.empty or missing_cols:
+        print(
+            f"Aborting reset: dataset is {'empty' if df.empty else 'missing column(s): ' + ', '.join(missing_cols)}. "
+            "Existing database was left untouched."
+        )
+        return
+
     print("Resetting database tables...")
     create_tables()
     clear_all_data()
