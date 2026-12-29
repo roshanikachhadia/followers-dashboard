@@ -202,6 +202,8 @@ st.markdown("""
     .plot-container, .stPlotlyChart {
         border-radius: 12px;
         max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
     }
 
     /* Narrow / split-screen / tablet responsiveness */
@@ -231,6 +233,29 @@ st.markdown("""
         .block-container {
             padding-left: 1rem !important;
             padding-right: 1rem !important;
+        }
+    }
+    /* Phone touch targets & iOS Safari zoom prevention */
+    @media (max-width: 640px) {
+        .stButton > button,
+        .stDownloadButton > button,
+        .stFormSubmitButton > button {
+            width: 100%;
+            min-height: 44px;
+        }
+        .stTabs [data-baseweb="tab"] {
+            min-height: 40px;
+            flex: 1 1 auto;
+            justify-content: center;
+        }
+        div[data-baseweb="input"] input,
+        div[data-baseweb="select"] input,
+        textarea {
+            font-size: 16px !important;
+        }
+        div[data-testid="stDataFrame"] {
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
         }
     }
 </style>
